@@ -35,7 +35,7 @@ El tema oscuro es el predeterminado (`body`). El claro se activa con `body.light
 
 Contraste calculado: el texto da al menos 5,3:1 sobre `--bg`, `--surface` y `--paper` en ambos temas, y el blanco sobre rellenos al menos 4,7:1.
 
-Los colores de trazo y los favoritos son datos de la persona usuaria, no tokens.
+Los colores de trazo y los favoritos son datos de la persona usuaria, no tokens. El trazo inicial es blanco en oscuro y negro en claro, hasta que se elige un color.
 
 ## 3. Typography Hierarchy
 
@@ -92,6 +92,6 @@ Primero borde de 1 px, luego cambio de superficie y por último sombra. Solo la 
 
 ## 11. Known Gaps & Roadmap
 
-- En tema claro, el trazo predeterminado es blanco y no se ve sobre la hoja blanca.
+- Los trazos ya dibujados conservan su color al cambiar de tema: uno blanco no se ve sobre la hoja clara.
 - El conversor apenas tiene traducción al inglés y aún usa algunos `alert()`.
 - Los botones para reordenar favoritos en el selector de color son pequeños para uso táctil.

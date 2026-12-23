@@ -12,7 +12,7 @@ import {
 } from '@/scripts/state';
 import {
     saveState, undo, redo, updateThickness, applyStrokeType,
-    applyColor, drawSelectionHighlights, updateStrokeStyles,
+    applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
     updateStrokePreview, downloadPng, downloadSvg, copyPngToClipboard,
     copySelection, pasteSelection, deleteSelection,
     rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData, copyPngBase64, copySvgBase64,
@@ -292,6 +292,7 @@ function attachEventListeners() {
         if (target.id !== 'darkModeToggle') return;
         document.body.classList.toggle('dark-mode', target.checked);
         document.body.classList.toggle('light-mode', !target.checked);
+        syncDefaultInk();
         drawSelectionHighlights();
     });
 
@@ -336,6 +337,7 @@ function attachDynamicListeners() {
             const color = colorDot.getAttribute('data-color')!;
 
             if (picker.id === 'colorPicker') {
+                markInkChosen();
                 applyColor(color);
             } else if (picker.id === 'canvasBgPicker') {
                 if (container) {
@@ -1349,6 +1351,7 @@ function applySelectedColor(color: string) {
     }
 
     if (activePickerId === 'colorPicker') {
+        markInkChosen();
         applyColor(color);
     } else if (activePickerId === 'canvasBgPicker') {
         if (container) {
