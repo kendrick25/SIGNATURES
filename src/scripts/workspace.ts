@@ -1,4 +1,4 @@
-import { container, workspace, workspacePan, workspaceScale, ratio, signaturePad, canvas, sctx, ctx, selectionCanvas, selectedStrokeIndices, CANVAS_MARGIN } from '@/scripts/state';
+import { container, workspace, workspacePan, workspaceScale, ratio, signaturePad, canvas, sctx, ctx, selectionCanvas, selectedStrokeIndices, CANVAS_MARGIN, setWorkspaceScale } from '@/scripts/state';
 import { drawSelectionHighlights, updateHintVisibility, safeFromData } from '@/scripts/canvas';
 import { updateSelectedBounds } from '@/scripts/ui_updates';
 
@@ -218,6 +218,24 @@ export function autoAdjustCanvas() {
 
     // Reset workspace pan so the centered content is visible
     recenterCanvas();
+}
+
+const SHEET_GUTTER = 16;
+
+/** Zooms out on narrow screens so the whole sheet is visible at start. Never zooms in. */
+export function fitSheetToViewport() {
+    if (!container || !workspace) return;
+
+    const available = workspace.getBoundingClientRect().width - SHEET_GUTTER * 2;
+    if (available <= 0 || container.offsetWidth <= available) return;
+
+    const percent = Math.max(10, Math.floor((available / container.offsetWidth) * 100));
+    setWorkspaceScale(percent / 100);
+
+    ['zoomVal', 'zoomSlider'].forEach(id => {
+        const input = document.getElementById(id) as HTMLInputElement | null;
+        if (input) input.value = percent.toString();
+    });
 }
 
 export function recenterCanvas() {
