@@ -1,0 +1,80 @@
+name: CI
+
+# 1. Compila el proyecto en cada push y pull request hacia RAMA_1_MAILTO.
+# 2. En un push, si compila, integra ese mismo commit en DEVELOP, RAMA_2_YERKEN y main.
+#
+# Es todo o nada: si la compilación falla, hay un conflicto o GitHub rechaza una
+# rama, no se actualiza ninguna. Nunca fuerza la integración.
+
+on:
+  push:
+    branches: [RAMA_1_MAILTO]
+  pull_request:
+    branches: [RAMA_1_MAILTO]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Compilar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+  propagate:
+    name: Propagar a las demás ramas
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: propagar-ramas
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Integrar el commit validado
+        env:
+          TARGETS: DEVELOP RAMA_2_YERKEN main
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          refs=()
+          for target in $TARGETS; do
+            git checkout --quiet --detach "origin/$target"
+
+            if git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+              echo "$target ya contiene este commit."
+              continue
+            fi
+
+            if ! git merge "$GITHUB_SHA" -m "chore(ci): integrar RAMA_1_MAILTO en $target"; then
+              echo "::error::Conflicto al integrar RAMA_1_MAILTO en $target. No se actualizó ninguna rama."
+              exit 1
+            fi
+
+            refs+=("$(git rev-parse HEAD):refs/heads/$target")
+          done
+
+          if [ "${#refs[@]}" -eq 0 ]; then
+            echo "Todas las ramas están al día."
+            exit 0
+          fi
+
+          git push --atomic origin "${refs[@]}"
