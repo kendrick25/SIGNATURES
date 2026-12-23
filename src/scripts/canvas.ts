@@ -392,6 +392,22 @@ function applyAlpha(color: string, alpha: number) {
     return color;
 }
 
+const DEFAULT_INK = { dark: '#ffffff', light: '#000000' };
+let inkChosen = false;
+export const markInkChosen = () => { inkChosen = true; };
+
+/** Keeps the starting ink visible on the sheet of each theme, until a colour is chosen. */
+export function syncDefaultInk() {
+    if (inkChosen) return;
+    const ink = document.body.classList.contains('light-mode') ? DEFAULT_INK.light : DEFAULT_INK.dark;
+    setLastColor(ink);
+    signaturePad.penColor = hexToRgba(ink, State.currentAlpha);
+    document.querySelectorAll<HTMLElement>('#colorPicker .color-dot').forEach(dot => {
+        dot.classList.toggle('active', dot.dataset.color?.toLowerCase() === ink);
+    });
+    updateStrokePreview();
+}
+
 export function applyColor(colorHex: string) {
     if (!colorHex) return;
     setLastColor(colorHex);
