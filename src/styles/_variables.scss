@@ -1,43 +1,122 @@
+// Design tokens. The full specification lives in DESIGN.md.
+// Primitives are set per theme; derived tokens are declared on <body> so that
+// color-mix() is recomputed when the theme class changes.
+
 :root {
-    --primary: #6366f1;
-    --primary-hover: #4f46e5;
-    --bg-dark: #0f172a;
-    --canvas-bg: #0f172a;
-    --card-bg: rgba(30, 41, 59, 0.7);
-    --text-main: #f8fafc;
-    --text-dim: #94a3b8;
-    --accent: #06b6d4;
-    --glass-border: rgba(255, 255, 255, 0.1);
-    --panel-bg: rgba(30, 41, 59, 0.7);
-    --grid-dot: rgba(255, 255, 255, 0.15);
-    --panel-width: 320px;
+    --font-sans: 'Geist', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'Geist Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+    // Typography hierarchy
+    --text-h1: clamp(1.75rem, 1.5rem + 1vw, 2.25rem);
+    --text-h2: 1.125rem;
+    --text-h3: 0.9375rem;
+    --text-body: 0.9375rem;
+    --text-small: 0.8125rem;
+    --text-eyebrow: 0.75rem;
+
+    // Spacing, 4px rhythm
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-12: 3rem;
+
+    // Shape
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius-full: 999px;
+
+    // Controls
+    --control-height: 36px;
+    --control-height-sm: 28px;
+    --icon-size: 18px;
+
+    // Motion
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --duration-micro: 140ms;
+    --duration-popover: 180ms;
+    --duration-surface: 240ms;
+
+    // Layers
+    --z-canvas-ui: 100;
+    --z-header: 1000;
+    --z-panel: 2000;
+    --z-popover: 2100;
+    --z-window: 5000;
+    --z-toast: 6000;
+    --z-splash: 9999;
+
+    // Layout, updated at runtime by updateWorkspaceLayout()
+    --panel-width: 0px;
     --sidebar-right-width: 0px;
     --sidebar-bottom-height: 0px;
     --sidebar-top-height: 0px;
-
-    /* Shadows - Subtle by default */
-    --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
-    --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.2), 0 4px 6px -2px rgba(0, 0, 0, 0.1);
 }
 
-body.light-mode {
-    --bg-dark: #d1d5db;
-    /* Stronger gray for workspace background */
-    --canvas-bg: #ffffff;
-    /* pure white canvas */
-    --card-bg: #f8fafc;
-    /* light background for panels */
-    --text-main: #111827;
-    --text-dim: #4b5563;
-    --glass-border: rgba(0, 0, 0, 0.15);
-    /* thick visible borders */
-    --panel-bg: #f8fafc;
-    --grid-dot: rgba(0, 0, 0, 0.25);
-    /* clearly visible grid dots */
+// Dark: graphite desk, blue ink
+body {
+    color-scheme: dark;
 
-    /* stronger shadows for light mode to define elevation better */
-    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.15);
-    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.15), 0 2px 4px -1px rgba(0, 0, 0, 0.1);
-    --shadow-lg: 0 10px 20px rgba(0, 0, 0, 0.15);
+    --bg: #121211;
+    --surface: #1b1b1a;
+    --paper: #262624;
+    --fg: #f2f1ed;
+    --fg-muted: #aeaca4;
+
+    --accent: #3f5fdd;
+    --accent-hover: #4b69e2;
+    --on-accent: #ffffff;
+    --accent-text: #a3b6ff;
+
+    --good: #7fd1a3;
+    --warn: #f0b86a;
+    --bad: #ff9c94;
+    --bad-fill: #b3352c;
+
+    --shadow-color: rgb(0 0 0 / 0.45);
+    --scrim: rgb(0 0 0 / 0.6);
+}
+
+// Light: paper white, royal blue ink
+body.light-mode {
+    color-scheme: light;
+
+    --bg: #e4e2db;
+    --surface: #f9f8f5;
+    --paper: #ffffff;
+    --fg: #1b1b19;
+    --fg-muted: #5b5952;
+
+    --accent: #2743b8;
+    --accent-hover: #1f3696;
+    --on-accent: #ffffff;
+    --accent-text: #2743b8;
+
+    --good: #126643;
+    --warn: #814200;
+    --bad: #a8261d;
+    --bad-fill: #a8261d;
+
+    --shadow-color: rgb(40 36 24 / 0.14);
+    --scrim: rgb(27 27 25 / 0.4);
+}
+
+// Derived from the primitives above; valid in both themes
+body {
+    --surface-2: color-mix(in srgb, var(--fg) 6%, var(--surface));
+    --surface-3: color-mix(in srgb, var(--fg) 12%, var(--surface));
+    --border: color-mix(in srgb, var(--fg) 13%, transparent);
+    --border-strong: color-mix(in srgb, var(--fg) 30%, transparent);
+    --accent-soft: color-mix(in srgb, var(--accent-text) 14%, transparent);
+    --grid-dot: color-mix(in srgb, var(--fg) 16%, transparent);
+    --focus-ring: var(--accent-text);
+
+    --shadow-sm: 0 1px 2px var(--shadow-color);
+    --shadow-paper: 0 0 0 1px var(--border), 0 8px 24px -8px var(--shadow-color);
+    --shadow-popover: 0 0 0 1px var(--border), 0 8px 24px -4px var(--shadow-color);
 }
