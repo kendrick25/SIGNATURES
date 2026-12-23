@@ -34,6 +34,11 @@ export function closeDialog(id: string) {
     }
 }
 
+/** Closes whatever window is open, for example when the page changes. */
+export function closeOpenDialog() {
+    if (openDialogId) closeDialog(openDialogId);
+}
+
 function trapFocus(e: KeyboardEvent, dialog: HTMLElement) {
     const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE))
         .filter(el => el.offsetParent !== null && !(el as HTMLButtonElement).disabled);

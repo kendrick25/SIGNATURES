@@ -51,19 +51,15 @@ export const i18n: I18nContent = {
         autoAdjust: "Ajustar automáticamente",
         canvasHint: "Dibuja tu firma aquí",
         canvasHintSub: "Con ratón, dedo o tableta digital",
-        toastSuccess: "Firma copiada al portapapeles",
-        toastError: "Error al copiar PNG",
         toastSignFirst: "Por favor, firma primero",
         toastStrokesCopied: "Trazos copiados",
         toastStrokesPasted: "Trazos pegados",
-        toastPngDownloaded: "PNG descargado",
-        toastSvgDownloaded: "SVG descargado",
-        toastPngCopied: "Firma copiada como PNG",
-        toastSvgCopied: "Firma copiada como SVG",
-        toastJpgCopied: "Firma copiada como JPG",
-        toastWebpCopied: "Firma copiada como WEBP",
-        toastJpgDownloaded: "JPG descargado",
-        toastWebpDownloaded: "WEBP descargado",
+        toastDownloaded: "{format} descargado",
+        toastImageCopied: "Imagen copiada",
+        toastSvgCopied: "Código SVG copiado",
+        toastBase64Copied: "Código Base64 copiado",
+        toastExportError: "No se pudo exportar la firma",
+        toastCopyError: "No se pudo copiar al portapapeles",
         transformation: "Transformación",
         rotateL: "Girar a la izquierda",
         rotateR: "Girar a la derecha",
@@ -171,19 +167,15 @@ export const i18n: I18nContent = {
         autoAdjust: "Auto adjust",
         canvasHint: "Draw your signature here",
         canvasHintSub: "With a mouse, finger or pen tablet",
-        toastSuccess: "Signature copied to clipboard",
-        toastError: "Error copying PNG",
         toastSignFirst: "Please sign first",
         toastStrokesCopied: "Strokes copied",
         toastStrokesPasted: "Strokes pasted",
-        toastPngDownloaded: "PNG downloaded",
-        toastSvgDownloaded: "SVG downloaded",
-        toastPngCopied: "Signature copied as PNG",
-        toastSvgCopied: "Signature copied as SVG",
-        toastJpgCopied: "Signature copied as JPG",
-        toastWebpCopied: "Signature copied as WEBP",
-        toastJpgDownloaded: "JPG downloaded",
-        toastWebpDownloaded: "WEBP downloaded",
+        toastDownloaded: "{format} downloaded",
+        toastImageCopied: "Image copied",
+        toastSvgCopied: "SVG code copied",
+        toastBase64Copied: "Base64 code copied",
+        toastExportError: "The signature could not be exported",
+        toastCopyError: "Could not copy to the clipboard",
         transformation: "Transform",
         rotateL: "Rotate left",
         rotateR: "Rotate right",
@@ -274,16 +266,13 @@ export const UI_CONFIG: UIConfig = {
         { color: '#000000', border: true }
     ],
     canvasPresets: [
-        { id: 'normal', size: 'normal', key: 'normal', active: true },
-        { id: 'medium', size: 'medium', key: 'medium' },
-        { id: 'large', size: 'large', key: 'large' }
+        { id: 'normal', size: 'normal', key: 'normal', width: 836, height: 400 },
+        { id: 'medium', size: 'medium', key: 'medium', width: 1200, height: 600 },
+        { id: 'large', size: 'large', key: 'large', width: 1600, height: 800 }
     ],
     languages: [
         { id: 'es', label: 'ES', active: true },
         { id: 'en', label: 'EN' }
-    ],
-    workspaceShortcuts: [
-        { id: 'resetSizeBtn', icon: 'Maximize', i18nKey: 'autoAdjust' }
     ],
     exportOptions: [],
     settings: [
@@ -304,7 +293,6 @@ export function renderUIComponents() {
     renderColorPicker('converterColorPicker');
     renderCanvasPresets();
     renderSettings();
-    renderWorkspaceShortcuts();
     renderLanguageButtons();
 
     // Initial icon creation
@@ -384,7 +372,7 @@ function renderStrokePresets() {
     `).join('');
 }
 
-const text = (key: string) => i18n[currentLang]?.[key] ?? key;
+export const translate = (key: string) => i18n[currentLang]?.[key] ?? key;
 
 export function renderColorPicker(containerId: string) {
     const containerEl = document.getElementById(containerId);
@@ -397,9 +385,10 @@ export function renderColorPicker(containerId: string) {
         else if (containerId === 'canvasBorderColorPicker') currentVal = State.currentCanvasBorderColor;
     }
 
-    const transparentDot = `
+    // Transparent ink would leave strokes that nobody can see
+    const transparentDot = containerId === 'colorPicker' ? '' : `
         <button type="button" class="color-dot is-transparent ${currentVal === 'transparent' ? 'active' : ''}"
-                data-color="transparent" title="${text('transparent')}" aria-label="${text('transparent')}"></button>
+                data-color="transparent" title="${translate('transparent')}" aria-label="${translate('transparent')}"></button>
     `;
 
     const favDots = favoriteColors.map(color => {
@@ -415,14 +404,14 @@ export function renderColorPicker(containerId: string) {
     const customDotHtml = customColor ? `
         <button type="button" class="color-dot custom-selected-dot active" style="background: ${customColor}" data-color="${customColor}" title="${customColor}" aria-label="${customColor}"></button>
     ` : `
-        <button type="button" class="color-dot custom-selected-dot hidden" data-color="" aria-label="${text('customColor')}"></button>
+        <button type="button" class="color-dot custom-selected-dot hidden" data-color="" aria-label="${translate('customColor')}"></button>
     `;
 
     containerEl.innerHTML = `
         ${transparentDot}
         ${favDots}
         ${customDotHtml}
-        <button type="button" class="custom-color-btn" title="${text('customColor')}" aria-label="${text('customColor')}">
+        <button type="button" class="custom-color-btn" title="${translate('customColor')}" aria-label="${translate('customColor')}">
             <i data-lucide="plus"></i>
         </button>
     `;
@@ -434,12 +423,23 @@ function renderCanvasPresets() {
     const lang = currentLang as keyof I18nContent;
 
     container.innerHTML = UI_CONFIG.canvasPresets.map(preset => `
-        <button class="preset-btn ${preset.active ? 'active' : ''}" 
+        <button class="preset-btn" 
                 data-size="${preset.size}" 
                 data-i18n="${preset.key}">
             ${i18n[lang] ? i18n[lang][preset.key] : preset.id}
         </button>
     `).join('');
+    syncCanvasPresets();
+}
+
+/** Marks the size preset that matches the sheet, if any. */
+export function syncCanvasPresets() {
+    if (!container) return;
+    const width = parseFloat(container.style.width), height = parseFloat(container.style.height);
+    document.querySelectorAll<HTMLElement>('#canvasSizePresets .preset-btn').forEach(btn => {
+        const preset = UI_CONFIG.canvasPresets.find(p => p.size === btn.dataset.size);
+        btn.classList.toggle('active', preset?.width === width && preset?.height === height);
+    });
 }
 
 function renderLanguageButtons() {
@@ -463,10 +463,10 @@ function renderSettings() {
     container.innerHTML = UI_CONFIG.settings.map(s => {
         let control = '';
         if (s.type === 'button') {
-            control = `<button type="button" class="panel-toggle-btn" id="${s.btnId}" aria-label="${text(s.i18nKey)}"><i data-lucide="${s.icon}"></i></button>`;
+            control = `<button type="button" class="panel-toggle-btn" id="${s.btnId}" aria-label="${translate(s.i18nKey)}"><i data-lucide="${document.fullscreenElement ? 'minimize' : s.icon}"></i></button>`;
         } else if (s.type === 'toggle') {
             const checked = (s.id === 'darkModeRow' && isDark) ? 'checked' : '';
-            control = `<label class="toggle-switch"><input type="checkbox" id="${s.toggleId}" aria-label="${text(s.i18nKey)}" ${checked}><span class="slider"></span></label>`;
+            control = `<label class="toggle-switch"><input type="checkbox" id="${s.toggleId}" aria-label="${translate(s.i18nKey)}" ${checked}><span class="slider"></span></label>`;
         } else if (s.type === 'container') {
             control = `<div class="${s.class}"></div>`;
         }
@@ -478,25 +478,6 @@ function renderSettings() {
             </div>
         `;
     }).join('');
-}
-
-function renderWorkspaceShortcuts() {
-    const containers = [
-        document.querySelector('.workspace-controls-bottom'),
-        document.getElementById('workspaceShortcutsHeader')
-    ];
-    const lang = currentLang as keyof I18nContent;
-
-    const html = UI_CONFIG.workspaceShortcuts.map(s => `
-        <button class="btn-secondary" id="${s.id}" ${s.titleKey ? `title="${(i18n[lang] && i18n[lang][s.titleKey]) ? i18n[lang][s.titleKey] : s.titleKey}"` : ''} data-i18n="${s.i18nKey}">
-            <i data-lucide="${s.icon}"></i>
-            ${(i18n[lang] && i18n[lang][s.i18nKey]) ? i18n[lang][s.i18nKey] : s.i18nKey}
-        </button>
-    `).join('');
-
-    containers.forEach(c => {
-        if (c) c.innerHTML = html;
-    });
 }
 
 export function updateGlobalReferences() {

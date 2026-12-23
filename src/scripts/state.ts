@@ -14,7 +14,6 @@ export interface UIConfig {
     colors: any[];
     canvasPresets: any[];
     languages: any[];
-    workspaceShortcuts: any[];
     exportOptions: any[];
     settings: any[];
 }
@@ -22,6 +21,34 @@ export interface UIConfig {
 export interface HistoryItem {
     data: any[];
     selection: number[];
+}
+
+// Preferences kept between visits. Storage can be blocked, and its content can be damaged.
+function readStored(key: string): string | null {
+    try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function store(key: string, value: string) {
+    try { localStorage.setItem(key, value); } catch { /* The app works without it */ }
+}
+
+export function readPreference<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+    const value = readStored(key) as T;
+    return allowed.includes(value) ? value : fallback;
+}
+
+export const savePreference = store;
+
+const DEFAULT_FAVORITES = ['#ffffff', '#6366f1', '#06b6d4', '#000000'];
+
+function readFavorites(): string[] {
+    try {
+        const saved = JSON.parse(readStored('favoriteColors') ?? 'null');
+        if (!Array.isArray(saved)) return DEFAULT_FAVORITES;
+        return saved.filter(color => typeof color === 'string' && /^#[\da-f]{6}$/i.test(color));
+    } catch {
+        return DEFAULT_FAVORITES;
+    }
 }
 
 // Global State
@@ -34,7 +61,7 @@ export let history: HistoryItem[] = [];
 export let redoStack: HistoryItem[] = [];
 export let selectedStrokeIndices: number[] = [];
 export let clipboardStrokes: any[] = [];
-export let currentLang = 'es';
+export let currentLang: string = readPreference('language', ['es', 'en'], 'es');
 export let currentCanvasBorderStyle = 'none';
 export let currentCanvasBorderColor = '#ffffff';
 export let borderOpacity = 1.0;
@@ -64,8 +91,7 @@ export let isUniform = false;
 export let smoothing = 0.6; // Higher = smoother curves
 export let colorQuality = 1.0; // Higher = more vibrant/liquid feel
 
-const savedFavorites = localStorage.getItem('favoriteColors');
-export let favoriteColors: string[] = savedFavorites ? JSON.parse(savedFavorites) : ['#ffffff', '#6366f1', '#06b6d4', '#000000'];
+export let favoriteColors: string[] = readFavorites();
 
 export let isSelecting = false;
 export let isMoving = false;
@@ -132,7 +158,7 @@ export const setHistory = (val: HistoryItem[]) => { history = val; };
 export const setRedoStack = (val: HistoryItem[]) => { redoStack = val; };
 export const setSelectedIndices = (val: number[]) => { selectedStrokeIndices = val; };
 export const setClipboardStrokes = (val: any[]) => { clipboardStrokes = val; };
-export const setLang = (val: string) => { currentLang = val; };
+export const setLang = (val: string) => { currentLang = val; store('language', val); };
 export const setWorkspaceScale = (val: number) => { workspaceScale = val; };
 export const setSelecting = (val: boolean) => { isSelecting = val; };
 export const setMoving = (val: boolean) => {
@@ -186,7 +212,7 @@ export const setColorQuality = (val: number) => { colorQuality = val; };
 
 export const setFavoriteColors = (val: string[]) => {
     favoriteColors = val;
-    localStorage.setItem('favoriteColors', JSON.stringify(val));
+    store('favoriteColors', JSON.stringify(val));
 };
 
 export const setCanvasBorderStyle = (val: string) => { currentCanvasBorderStyle = val; };

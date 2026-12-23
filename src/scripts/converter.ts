@@ -1,7 +1,15 @@
+/// <reference types="vite/client" />
 import { createIcons, renderColorPicker } from '@/scripts/data';
+import { showToast } from '@/scripts/canvas';
+import { pageRouter } from '@/scripts/router';
+import {
+    MAX_CANVAS_SIDE, RasterFormat, blobToDataUrl, downloadBlob, encodeCanvas, flattenCanvas, getCanvasFitFactor,
+    getExtensionFor, isOpaqueFormat
+} from '@/scripts/image-encoders';
 import JSZip from 'jszip';
-import { getDocument, GlobalWorkerOptions, version } from 'pdfjs-dist';
-import { PDFDocument } from 'pdf-lib';
+import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { PDFDocument, PDFEmbeddedPage, PDFImage } from 'pdf-lib';
 import {
     WatermarkConfig,
     WatermarkType,
@@ -11,14 +19,29 @@ import {
     FingerprintMode,
     hasActiveWatermark,
     applyWatermarkToCanvas,
+    embedLsbFingerprintOnCanvas,
     estimateLsbPixelsNeeded,
     embedFingerprintInRasterBlob,
     applyPdfFingerprint,
     extractFingerprintFromFile
 } from '@/scripts/converter-security';
 
-// Set up PDF.js worker using unpkg as a more reliable fallback
-GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${version}/build/pdf.worker.min.mjs`;
+// Served with the app, so reading PDFs works offline and depends on no other site
+GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const PDF_POINTS_PER_INCH = 72;
+const PDF_RENDER_SCALE = 2;
+const MAX_PDF_MARGIN = 100;
+const BASE64_REFRESH_MS = 400;
+/** Formats that can carry the fingerprint and be read back by the verifier. */
+const FINGERPRINT_FORMATS = ['PNG', 'JPG', 'WEBP', 'BMP', 'SVG', 'PDF', 'BASE64'];
+
+// Sizes in points
+const PDF_PAGE_SIZES: Record<string, [number, number]> = {
+    A4: [595.28, 841.89],
+    Letter: [612, 792],
+    Legal: [612, 1008]
+};
 
 type SourceType = 'image' | 'heic' | 'video' | 'pdf' | 'base64' | 'url';
 type DetectedFileKind = 'image' | 'heic' | 'video' | 'pdf' | 'txt' | 'unknown';
@@ -44,25 +67,33 @@ interface SelectedImage {
     decodedBlob?: Blob;
 }
 
+interface PdfOptions {
+    centerHorizontal: boolean;
+    centerVertical: boolean;
+    margin: number;
+    pageSize: string;
+    fitToPage: boolean;
+    coverSpace: boolean;
+}
+
+interface OutputFile {
+    name: string;
+    blob: Blob;
+}
+
 interface ConversionJob {
     id: string;
     format: string;
-    imageIndices: number[];
+    /** The images themselves: their position in the gallery changes when others are deleted. */
+    images: SelectedImage[];
     quality?: number;
     width?: number;
     height?: number;
     isProcessing?: boolean;
-    progress?: number;
     selected?: boolean;
-    pdfOptions?: {
-        centerHorizontal: boolean;
-        centerVertical: boolean;
-        margin: number;
-        pageSize: string;
-        fitToPage: boolean;
-        coverSpace: boolean;
-    };
+    pdfOptions?: PdfOptions;
     base64Result?: string;
+    base64Run?: number;
 }
 
 export class ImageConverter {
@@ -76,7 +107,10 @@ export class ImageConverter {
     private filterColor = '#ffffff';
     private uploadStatusTimer: ReturnType<typeof setTimeout> | null = null;
     private wmPreviewSelectedIdx = 0;
+    private wmPreviewRun = 0;
     private verifyFile: File | null = null;
+    private isConverting = false;
+    private base64RefreshTimer: ReturnType<typeof setTimeout> | undefined;
     private watermarkConfig: WatermarkConfig = {
         enabled: false,
         type: 'text',
@@ -160,6 +194,11 @@ export class ImageConverter {
                 this.handleUploadedFiles(files);
             }
         });
+
+        // A file dropped beside the area would replace the app with that file
+        ['dragover', 'drop'].forEach(type => window.addEventListener(type, (e) => {
+            if ((e as DragEvent).dataTransfer?.types.includes('Files')) e.preventDefault();
+        }));
     }
 
     private setUploadStatus(message: string, type: 'info' | 'success' | 'warning' | 'error' = 'info', autoHideMs = 0) {
@@ -265,7 +304,7 @@ export class ImageConverter {
                         }
                         return { kind: 'heic', normalizedMime: 'image/heif' };
                     }
-                    if (['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'm4v ', 'msnv', 'dash', 'qt  '].includes(brand)) {
+                    if (['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'm4v', 'msnv', 'dash', 'qt'].includes(brand)) {
                         return { kind: 'video', normalizedMime: 'video/mp4' };
                     }
                 }
@@ -326,15 +365,6 @@ export class ImageConverter {
         }
 
         return { kind: 'unknown' };
-    }
-
-    private readBlobAsDataUrl(blob: Blob): Promise<string> {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as string);
-            reader.onerror = () => reject(new Error('Error al leer el archivo'));
-            reader.readAsDataURL(blob);
-        });
     }
 
     private getExtension(filename: string): string {
@@ -412,8 +442,7 @@ export class ImageConverter {
         if (txtFiles.length > 0) {
             for (const file of txtFiles) {
                 try {
-                    const text = await file.text();
-                    this.processBase64String(text, this.stripExtension(file.name));
+                    await this.addFromText(await file.text(), this.stripExtension(file.name));
                     loadedCount++;
                 } catch {
                     failedFiles.push(file.name);
@@ -450,47 +479,46 @@ export class ImageConverter {
         }
     }
 
-    private async processBase64String(base64: string, originalName: string = 'imported-b64') {
-        const cleanBase64 = base64.trim();
-        if (!cleanBase64) return;
-
-        // Basic validation: check if it looks like a data URL or raw base64
-        let dataUrl = cleanBase64;
-        if (!cleanBase64.startsWith('data:image/')) {
-            // Check if it's SVG XML
-            if (cleanBase64.trim().startsWith('<svg')) {
-                dataUrl = `data:image/svg+xml;base64,${btoa(cleanBase64)}`;
-            } else {
-                // Assume it might be raw base64 and try to wrap it (defaulting to PNG if unknown)
-                dataUrl = `data:image/png;base64,${cleanBase64}`;
-            }
+    /** Turns pasted text (data URL, raw Base64 or SVG code) into a file. */
+    private async textToFile(text: string, name: string): Promise<File> {
+        const clean = text.trim();
+        if (/^(<\?xml|<svg|<!--)/i.test(clean)) {
+            return new File([clean], name, { type: 'image/svg+xml' });
         }
+        if (/^data:/i.test(clean) && !/^data:[^,]*;base64,/i.test(clean)) {
+            const blob = await (await fetch(clean)).blob();
+            return new File([blob], name, { type: blob.type });
+        }
+        const [, mime = '', body] = /^data:([^;,]*)[^,]*,([\s\S]*)$/i.exec(clean) ?? [null, '', clean];
+        const binary = atob(body.replace(/\s+/g, ''));
+        return new File([Uint8Array.from(binary, char => char.charCodeAt(0))], name, { type: mime });
+    }
 
-        const img = new Image();
-        img.onload = () => {
-            // Convert to a File object to keep it consistent with the existing system
-            fetch(dataUrl)
-                .then(res => res.blob())
-                .then(blob => {
-                    const file = new File([blob], originalName, { type: blob.type });
-                    this.selectedImages.push({
-                        file,
-                        preview: dataUrl,
-                        name: originalName,
-                        width: img.width,
-                        height: img.height,
-                        sourceType: 'base64',
-                        sourceBadge: 'BASE64'
-                    });
-                    this.updateGallery();
-                    this.updateImageSelectionList();
-                });
+    /** Loads an image or a PDF given as text. Rejects when the text holds neither. */
+    private async addFromText(text: string, name: string) {
+        const file = await this.textToFile(text, name);
+        const { kind, normalizedMime } = await this.detectFileKind(file);
+        const typed = new File([file], name, { type: normalizedMime ?? file.type });
+        const loaders: Partial<Record<DetectedFileKind, (files: File[]) => Promise<{ loaded: number }>>> = {
+            image: files => this.handleImageFiles(files, 'base64', 'BASE64'),
+            heic: files => this.handleHeicFiles(files),
+            pdf: files => this.handlePdfFiles(files)
         };
-        img.onerror = () => {
-            console.error('Invalid Base64 string');
-            alert('El texto Base64 no es válido o no representa una imagen.');
-        };
-        img.src = dataUrl;
+        const result = await loaders[kind]?.([typed]);
+        if (!result?.loaded) throw new Error('The text is not an image or a PDF');
+    }
+
+    private async importText(input: HTMLTextAreaElement) {
+        if (!input.value.trim()) return;
+        try {
+            await this.addFromText(input.value, `texto-${Date.now()}`);
+            input.value = '';
+            this.setUploadStatus('');
+            showToast('Imagen cargada');
+        } catch (err) {
+            console.warn('Invalid Base64 text:', err);
+            showToast('El texto no es un Base64 válido de una imagen o un PDF', 'error');
+        }
     }
 
     private attachTabHandlers() {
@@ -522,13 +550,7 @@ export class ImageConverter {
         const textInput = document.getElementById('base64TextInput') as HTMLTextAreaElement;
 
         if (btnProcessText && textInput) {
-            btnProcessText.addEventListener('click', () => {
-                const text = textInput.value;
-                if (text) {
-                    this.processBase64String(text, `text-import-${Date.now()}`);
-                    textInput.value = ''; // Clear after processing
-                }
-            });
+            btnProcessText.addEventListener('click', () => this.importText(textInput));
         }
     }
 
@@ -537,83 +559,54 @@ export class ImageConverter {
         const urlInput = document.getElementById('imageUrlInput') as HTMLInputElement;
 
         if (btnProcessUrl && urlInput) {
-            btnProcessUrl.addEventListener('click', () => {
-                const url = urlInput.value.trim();
-                if (url) {
-                    this.processImageUrl(url);
-                    urlInput.value = '';
-                }
-            });
-
-            urlInput.addEventListener('keypress', (e) => {
-                if (e.key === 'Enter') {
-                    const url = urlInput.value.trim();
-                    if (url) {
-                        this.processImageUrl(url);
-                        urlInput.value = '';
-                    }
-                }
+            btnProcessUrl.addEventListener('click', () => this.importUrl(urlInput));
+            urlInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') this.importUrl(urlInput);
             });
         }
     }
 
-    private async processImageUrl(url: string) {
+    private async importUrl(input: HTMLInputElement) {
+        const url = input.value.trim();
+        if (!url) return;
+
         try {
-            // Check if it's already a base64/data URL
             if (url.startsWith('data:')) {
-                this.processBase64String(url, `url-import-${Date.now()}`);
-                return;
+                await this.addFromText(url, `url-${Date.now()}`);
+            } else {
+                const { protocol, pathname } = new URL(url);
+                if (protocol !== 'https:' && protocol !== 'http:') throw new Error(`Unsupported protocol: ${protocol}`);
+
+                this.setUploadStatus('Descargando la imagen…', 'info');
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                const name = this.safeDecode(pathname.split('/').pop() || '') || `url-${Date.now()}`;
+
+                const file = new File([blob], name, { type: blob.type });
+                const { kind, normalizedMime } = await this.detectFileKind(file);
+                const typed = new File([blob], name, { type: normalizedMime ?? blob.type });
+                const result = kind === 'image' ? await this.handleImageFiles([typed], 'url', 'URL')
+                    : kind === 'pdf' ? await this.handlePdfFiles([typed])
+                    : kind === 'heic' ? await this.handleHeicFiles([typed])
+                    : null;
+                if (!result?.loaded) throw new Error('The address does not hold an image or a PDF');
             }
-
-            const img = new Image();
-            img.crossOrigin = 'anonymous'; // Try to handle CORS
-            img.onload = () => {
-                // To avoid CORS issues when downloading/converting, we draw it to a canvas and get data URL
-                const canvas = document.createElement('canvas');
-                canvas.width = img.width;
-                canvas.height = img.height;
-                const ctx = canvas.getContext('2d');
-                if (ctx) {
-                    ctx.drawImage(img, 0, 0);
-                    try {
-                        const dataUrl = canvas.toDataURL('image/png');
-                        const urlFilename = url.split('/').pop()?.split('?')[0] || `url-import-${Date.now()}`;
-
-                        fetch(dataUrl)
-                            .then(res => res.blob())
-                            .then(blob => {
-                                const file = new File([blob], urlFilename, { type: blob.type });
-                                this.selectedImages.push({
-                                    file,
-                                    preview: dataUrl,
-                                    name: urlFilename,
-                                    width: img.width,
-                                    height: img.height,
-                                    sourceUrl: url,
-                                    sourceType: 'url',
-                                    sourceBadge: 'URL'
-                                });
-                                this.updateGallery();
-                                this.updateImageSelectionList();
-                            });
-                    } catch (e) {
-                        console.error('CORS error or invalid image data:', e);
-                        alert('No se pudo procesar la imagen de la URL debido a restricciones de seguridad (CORS) o formato inválido.');
-                    }
-                }
-            };
-            img.onerror = () => {
-                console.error('Failed to load image from URL:', url);
-                alert('No se pudo cargar la imagen desde la URL proporcionada. Asegúrate de que la URL sea válida y accesible.');
-            };
-            img.src = url;
+            input.value = '';
+            this.setUploadStatus('');
+            showToast('Imagen cargada');
         } catch (err) {
-            console.error('Error processing URL:', err);
-            alert('Ocurrió un error al procesar la URL.');
+            console.warn('Could not load the URL:', err);
+            this.setUploadStatus('');
+            showToast('No se pudo cargar la URL. Comprueba la dirección; algunos sitios no permiten descargar sus imágenes desde otra página.', 'error');
         }
     }
 
-    private async handleImageFiles(files: File[]): Promise<{ loaded: number; failed: string[] }> {
+    private safeDecode(value: string): string {
+        try { return decodeURIComponent(value); } catch { return value; }
+    }
+
+    private async handleImageFiles(files: File[], sourceType: SourceType = 'image', sourceBadge?: string): Promise<{ loaded: number; failed: string[] }> {
         let loaded = 0;
         const failed: string[] = [];
 
@@ -623,7 +616,7 @@ export class ImageConverter {
                 this.setUploadStatus(`Cargando imágenes (${i + 1}/${files.length}): ${file.name}...`, 'info');
             }
             try {
-                const preview = await this.readBlobAsDataUrl(file);
+                const preview = await blobToDataUrl(file);
                 const dimensions = await new Promise<{ width: number; height: number }>((resolve, reject) => {
                     const img = new Image();
                     img.onload = () => resolve({ width: img.width, height: img.height });
@@ -640,8 +633,8 @@ export class ImageConverter {
                     name: file.name,
                     width: dimensions.width,
                     height: dimensions.height,
-                    sourceType: 'image',
-                    sourceBadge: badge
+                    sourceType,
+                    sourceBadge: sourceBadge ?? badge
                 });
                 loaded++;
             } catch (err) {
@@ -678,7 +671,7 @@ export class ImageConverter {
             this.setUploadStatus(`Convirtiendo HEIC (${i + 1}/${files.length}): ${file.name}...`, 'info');
             try {
                 const pngBlob = await heicTo({ blob: file, type: 'image/png' });
-                const preview = await this.readBlobAsDataUrl(pngBlob);
+                const preview = await blobToDataUrl(pngBlob);
                 const dimensions = await new Promise<{ width: number; height: number }>((resolve, reject) => {
                     const img = new Image();
                     img.onload = () => resolve({ width: img.width, height: img.height });
@@ -725,7 +718,7 @@ export class ImageConverter {
                     width: frame.width,
                     height: frame.height,
                     sourceType: 'video',
-                    sourceBadge: 'MP4'
+                    sourceBadge: this.getExtension(file.name).toUpperCase() || 'VIDEO'
                 });
                 loaded++;
                 this.updateGallery();
@@ -835,7 +828,7 @@ export class ImageConverter {
 
                 for (let i = 1; i <= pdf.numPages; i++) {
                     const page = await pdf.getPage(i);
-                    const viewport = page.getViewport({ scale: 2.0 }); // High quality preview
+                    const viewport = page.getViewport({ scale: PDF_RENDER_SCALE }); // High quality preview
                     const canvas = document.createElement('canvas');
                     const context = canvas.getContext('2d')!;
                     canvas.height = viewport.height;
@@ -847,7 +840,7 @@ export class ImageConverter {
                     this.selectedImages.push({
                         file: file, // Keep the original file reference
                         preview,
-                        name: pdf.numPages > 1 ? `${file.name} (Pág. ${i})` : file.name,
+                        name: pdf.numPages > 1 ? `${this.stripExtension(file.name)} (pág ${i}).pdf` : file.name,
                         width: canvas.width,
                         height: canvas.height,
                         pageIndex: i - 1,
@@ -875,7 +868,6 @@ export class ImageConverter {
         if (!miniGallery) return;
 
         if (this.selectedImages.length === 0) {
-            this.selectedImageIndices.clear();
             miniGallery.innerHTML = '<p class="empty-gallery" id="emptyGallery" data-i18n="noImages">Aún no hay imágenes. Cárgalas en el paso 1.</p>';
             this.updateAddConversionButton();
             this.updateWatermarkPreviewOptions();
@@ -903,7 +895,7 @@ export class ImageConverter {
         `;
 
         html += this.selectedImages.map((img, idx) => {
-            const ext = this.getExtension(img.name);
+            const ext = this.escapeHtmlAttr(this.getExtension(img.name));
             const base = this.stripExtension(img.name);
             const safeName = this.escapeHtmlAttr(img.name);
             const safeBase = this.escapeHtmlAttr(base);
@@ -918,7 +910,7 @@ export class ImageConverter {
                     <i data-lucide="trash-2"></i>
                 </button>
                 <img src="${img.preview}" alt="${safeName}">
-                <span class="gallery-source-badge">${badge}</span>
+                <span class="gallery-source-badge">${this.escapeHtmlAttr(badge)}</span>
                 <div class="gallery-info">
                     <div class="gallery-name-section">
                         <input type="text" class="gallery-name-input" data-index="${idx}" data-ext="${ext}" value="${safeBase}" placeholder="Nombre" aria-label="Nombre del archivo">
@@ -958,18 +950,7 @@ export class ImageConverter {
                 e.stopPropagation();
                 const target = e.currentTarget as HTMLElement;
                 const index = parseInt(target.getAttribute('data-index')!);
-                this.selectedImages.splice(index, 1);
-                this.selectedImageIndices.delete(index);
-                // Adjust remaining indices
-                const newIndices = new Set<number>();
-                this.selectedImageIndices.forEach(idx => {
-                    if (idx < index) newIndices.add(idx);
-                    else if (idx > index) newIndices.add(idx - 1);
-                });
-                this.selectedImageIndices = newIndices;
-
-                this.updateGallery();
-                this.updateImageSelectionList();
+                this.removeImages([index]);
             });
         });
 
@@ -983,10 +964,7 @@ export class ImageConverter {
                 } else {
                     this.selectedImageIndices.delete(idx);
                 }
-                this.updateGallery(); // Re-render to update selected classes
-                this.updateImageSelectionList();
-                this.updateAddConversionButton();
-                this.updateBase64Availability();
+                this.syncSelection();
             });
         });
 
@@ -999,10 +977,7 @@ export class ImageConverter {
                 } else {
                     this.selectedImageIndices.clear();
                 }
-                this.updateGallery();
-                this.updateImageSelectionList();
-                this.updateAddConversionButton();
-                this.updateBase64Availability();
+                this.syncSelection();
             });
         }
 
@@ -1010,17 +985,32 @@ export class ImageConverter {
         const deleteBtn = document.getElementById('deleteSelectedBtn');
         if (deleteBtn) {
             deleteBtn.addEventListener('click', () => {
-                const sortedIndices = Array.from(this.selectedImageIndices).sort((a, b) => b - a);
-                sortedIndices.forEach(idx => {
-                    this.selectedImages.splice(idx, 1);
-                });
-                this.selectedImageIndices.clear();
-                this.updateGallery();
-                this.updateImageSelectionList();
-                this.updateAddConversionButton();
-                this.updateBase64Availability();
+                this.removeImages(Array.from(this.selectedImageIndices));
             });
         }
+    }
+
+    /** Redraws every view that shows which images are selected. */
+    private syncSelection() {
+        this.updateGallery();
+        this.updateImageSelectionList();
+        this.updateAddConversionButton();
+    }
+
+    /** Deletes images from the gallery and from the conversions that used them. */
+    private removeImages(indices: number[]) {
+        const removed = new Set(indices.map(idx => this.selectedImages[idx]));
+        const stillSelected = new Set(Array.from(this.selectedImageIndices, idx => this.selectedImages[idx]));
+
+        this.selectedImages = this.selectedImages.filter(img => !removed.has(img));
+        this.selectedImageIndices = new Set(
+            this.selectedImages.flatMap((img, idx) => (stillSelected.has(img) ? [idx] : []))
+        );
+        this.conversionJobs.forEach(job => { job.images = job.images.filter(img => !removed.has(img)); });
+        this.conversionJobs = this.conversionJobs.filter(job => job.images.length > 0);
+
+        this.syncSelection();
+        this.updateConversionsList();
     }
 
     private attachFilterHandlers() {
@@ -1038,6 +1028,7 @@ export class ImageConverter {
                 } else {
                     this.resetImagesToOriginal();
                 }
+                this.refreshBase64Jobs();
             });
         }
     }
@@ -1069,23 +1060,28 @@ export class ImageConverter {
     private async applyFilterToSelected() {
         if (!this.isFilterEnabled) return;
 
-        const indicesToFilter = this.selectedImageIndices.size > 0 
-            ? Array.from(this.selectedImageIndices) 
-            : [];
-
-        if (indicesToFilter.length === 0) return;
-
-        for (const idx of indicesToFilter) {
-            const img = this.selectedImages[idx];
-            if (!img) continue;
-
-            if (!img.originalPreview) {
-                img.originalPreview = img.preview;
-            }
-            img.appliedFilterColor = this.filterColor;
-            img.preview = await this.applyColorFilter(img.originalPreview!, this.filterColor);
+        const images = Array.from(this.selectedImageIndices, idx => this.selectedImages[idx]).filter(Boolean);
+        if (images.length === 0) {
+            showToast('Marca en la galería las imágenes que quieres teñir', 'info');
+            return;
         }
+
+        const color = this.filterColor;
+        images.forEach(img => {
+            img.originalPreview ??= img.preview;
+            // Tinting with "transparent" would erase the image: it removes the filter instead
+            img.appliedFilterColor = color === 'transparent' ? undefined : color;
+        });
+        await Promise.all(images.map(async img => {
+            const preview = color === 'transparent'
+                ? img.originalPreview!
+                : await this.applyColorFilter(img.originalPreview!, color);
+            // Another colour, or switching the filter off, may have arrived meanwhile
+            const isCurrent = color === 'transparent' ? !img.appliedFilterColor : img.appliedFilterColor === color;
+            if (this.isFilterEnabled && isCurrent) img.preview = preview;
+        }));
         this.updateGallery();
+        this.refreshBase64Jobs();
     }
 
     private resetImagesToOriginal() {
@@ -1137,9 +1133,12 @@ export class ImageConverter {
                 if (toggle.checked) {
                     this.refreshWatermarkPreview();
                 }
-                this.updateConversionsList();
+                this.onProtectionChange();
             });
         }
+
+        // Every control of the panel can change the badges and the Base64 results
+        ['input', 'change', 'click'].forEach(type => panel?.addEventListener(type, () => this.onProtectionChange()));
 
         // Type selector (text vs image/logo)
         document.querySelectorAll('#wmTypeSelector .wm-seg-btn').forEach(btn => {
@@ -1355,6 +1354,7 @@ export class ImageConverter {
 
         if (panel.classList.contains('hidden')) return;
 
+        const run = ++this.wmPreviewRun;
         const image = this.selectedImages[this.wmPreviewSelectedIdx] || this.selectedImages[0];
         if (!image) {
             canvas.classList.add('hidden');
@@ -1364,6 +1364,7 @@ export class ImageConverter {
 
         const img = new Image();
         img.onload = () => {
+            if (run !== this.wmPreviewRun) return;
             const maxDim = 720;
             const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight, 1));
             canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
@@ -1390,7 +1391,7 @@ export class ImageConverter {
             toggle.addEventListener('change', () => {
                 this.fingerprintConfig.enabled = toggle.checked;
                 panel.classList.toggle('hidden', !toggle.checked);
-                this.updateConversionsList();
+                this.onProtectionChange();
             });
         }
 
@@ -1398,6 +1399,7 @@ export class ImageConverter {
         codeInput?.addEventListener('input', () => {
             this.fingerprintConfig.code = codeInput.value;
             this.updateFingerprintHint();
+            this.onProtectionChange();
         });
 
         document.getElementById('btnGenerateFingerprint')?.addEventListener('click', () => {
@@ -1408,6 +1410,7 @@ export class ImageConverter {
             if (codeInput) codeInput.value = generated;
             this.fingerprintConfig.code = generated;
             this.updateFingerprintHint();
+            this.onProtectionChange();
         });
 
         document.querySelectorAll('#fingerprintModeSelector .wm-seg-btn').forEach(btn => {
@@ -1418,6 +1421,7 @@ export class ImageConverter {
                 document.querySelectorAll('#fingerprintModeSelector .wm-seg-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
                 this.updateFingerprintHint();
+                this.onProtectionChange();
             });
         });
 
@@ -1526,6 +1530,27 @@ export class ImageConverter {
         hint.textContent = `Invisible · ${code.length} caracteres · ${modeLabel}`;
     }
 
+    private protectionKey = '';
+
+    /** Refreshes what depends on the watermark or the fingerprint, only if either changed. */
+    private onProtectionChange() {
+        const { logoImage, ...watermark } = this.watermarkConfig;
+        const key = JSON.stringify([watermark, logoImage?.src.length, logoImage?.src.slice(-64), this.fingerprintConfig]);
+        if (key === this.protectionKey) return;
+        this.protectionKey = key;
+        if (this.isConverting) return;
+        this.updateConversionsList();
+        this.refreshBase64Jobs();
+    }
+
+    /** The Base64 text is generated in advance, so it is rebuilt when the result would differ. */
+    private refreshBase64Jobs() {
+        clearTimeout(this.base64RefreshTimer);
+        this.base64RefreshTimer = setTimeout(() => {
+            this.conversionJobs.filter(job => job.format === 'BASE64').forEach(job => this.generateBase64Data(job));
+        }, BASE64_REFRESH_MS);
+    }
+
     // ==================== FORMAT SELECTION ====================
     private attachFormatButtons() {
         const formatBtns = document.querySelectorAll('#formatOptions .format-btn');
@@ -1554,19 +1579,21 @@ export class ImageConverter {
         // Show/hide quality slider
         const qualityGroup = document.getElementById('qualityGroup');
         if (qualityGroup) {
-            qualityGroup.classList.toggle('hidden', format !== 'JPG');
+            qualityGroup.classList.toggle('hidden', !this.usesQuality(format));
         }
 
         this.updateImageSelectionList();
         this.updateAddConversionButton();
     }
 
+    private usesQuality(format: string): boolean {
+        return format === 'JPG' || format === 'WEBP';
+    }
+
     private updateImageSelectionList() {
         const listContainer = document.getElementById('imageSelectionList');
         if (!listContainer) return;
-        // If no images are loaded, ensure BASE64 state is updated and exit
         if (this.selectedImages.length === 0) {
-            this.updateBase64Availability();
             listContainer.innerHTML = '<p class="no-images-hint">Aún no hay imágenes. Cárgalas en el paso 1.</p>';
             return;
         }
@@ -1584,7 +1611,7 @@ export class ImageConverter {
         `;
 
         html += this.selectedImages.map((img, idx) => {
-            const ext = this.getExtension(img.name);
+            const ext = this.escapeHtmlAttr(this.getExtension(img.name));
             const base = this.stripExtension(img.name);
             const safeBase = this.escapeHtmlAttr(base);
             const isChecked = this.selectedImageIndices.has(idx);
@@ -1612,13 +1639,11 @@ export class ImageConverter {
                 } else {
                     this.selectedImageIndices.clear();
                 }
-                this.updateImageSelectionList();
-                this.updateAddConversionButton();
-                this.updateBase64Availability();
+                this.syncSelection();
             });
         }
 
-        // checkboxes: enable/disable add button and update BASE64 availability
+        // checkboxes: enable/disable add button
         document.querySelectorAll('.image-checkbox').forEach(checkbox => {
             checkbox.addEventListener('change', (e) => {
                 const cb = e.target as HTMLInputElement;
@@ -1635,8 +1660,8 @@ export class ImageConverter {
                     document.querySelector('.select-all-text')!.textContent = `Seleccionar todo (${this.selectedImages.length})`;
                 }
 
+                this.updateGallery();
                 this.updateAddConversionButton();
-                this.updateBase64Availability();
             });
         });
 
@@ -1654,9 +1679,6 @@ export class ImageConverter {
                 this.updateConversionsList();
             });
         });
-
-        // Make sure BASE64 button state reflects current selection
-        this.updateBase64Availability();
     }
 
     private updateAddConversionButton() {
@@ -1669,64 +1691,51 @@ export class ImageConverter {
         btn.disabled = !(hasFormat && selectedImages);
     }
 
-    // Disable/enable the BASE64 format button depending on how many images are selected
-    private updateBase64Availability() {
-        const base64Btn = document.querySelector('#formatOptions .format-btn[data-format="BASE64"]') as HTMLButtonElement | null;
-        if (!base64Btn) return;
-
-        // Removed restriction: BASE64 now allows multiple images by creating individual jobs
-        base64Btn.disabled = false;
-    }
-
     // ==================== CONVERSION JOBS ====================
     private addConversionJob() {
         if (!this.currentFormat) {
-            alert('Selecciona un formato');
+            showToast('Selecciona un formato', 'warning');
             return;
         }
 
         const selectedIndices = Array.from(this.selectedImageIndices).sort((a, b) => a - b);
 
         if (selectedIndices.length === 0) {
-            alert('Selecciona al menos una imagen');
+            showToast('Selecciona al menos una imagen', 'warning');
             return;
         }
 
+        const images = selectedIndices.map(idx => this.selectedImages[idx]);
+
         if (this.currentFormat === 'BASE64') {
             // Create a separate job for each selected image
-            selectedIndices.forEach(idx => {
+            images.forEach(image => {
                 const jobId = `job-${++this.conversionJobCounter}`;
                 const job: ConversionJob = {
                     id: jobId,
                     format: 'BASE64',
-                    imageIndices: [idx],
+                    images: [image],
                     isProcessing: true,
-                    progress: 0,
                     selected: true
                 };
                 this.conversionJobs.push(job);
-                this.generateBase64Data(jobId);
+                this.generateBase64Data(job);
             });
         } else {
             // Normal behavior for other formats (one job for multiple images)
             const jobId = `job-${++this.conversionJobCounter}`;
-            const firstImg = this.selectedImages[selectedIndices[0]];
+            const firstImg = images[0];
+            const isSingle = images.length === 1;
             const job: ConversionJob = {
                 id: jobId,
                 format: this.currentFormat,
-                imageIndices: selectedIndices,
-                quality: this.currentFormat === 'JPG' ? this.quality : undefined,
-                width: firstImg?.width,
-                height: firstImg?.height,
+                images,
+                quality: this.usesQuality(this.currentFormat) ? this.quality : undefined,
+                // With several images each one keeps its own size unless a limit is typed
+                width: isSingle ? firstImg.width : undefined,
+                height: isSingle ? firstImg.height : undefined,
                 selected: true,
-                pdfOptions: this.currentFormat === 'PDF' ? {
-                    pageSize: (firstImg?.sourceIsPdf) ? 'Original' : 'A4',
-                    margin: (firstImg?.sourceIsPdf) ? 0 : 20,
-                    centerHorizontal: !(firstImg?.sourceIsPdf),
-                    centerVertical: !(firstImg?.sourceIsPdf),
-                    fitToPage: !(firstImg?.sourceIsPdf),
-                    coverSpace: false
-                } : undefined
+                pdfOptions: this.currentFormat === 'PDF' ? this.getDefaultPdfOptions(firstImg) : undefined
             };
             this.conversionJobs.push(job);
         }
@@ -1741,88 +1750,146 @@ export class ImageConverter {
         });
 
         document.getElementById('qualityGroup')?.classList.add('hidden');
-        this.updateImageSelectionList();
+        this.syncSelection();
+    }
+
+    private isFingerprintActive(): boolean {
+        return this.fingerprintConfig.enabled && this.fingerprintConfig.code.trim().length > 0;
+    }
+
+    /** What the canvas must start from: the preview when it is the only drawable or tinted version. */
+    private getDrawableSource(image: SelectedImage): string | Blob {
+        const isTinted = this.isFilterEnabled && !!image.appliedFilterColor;
+        return image.sourceIsPdf || isTinted ? image.preview : (image.decodedBlob || image.file);
+    }
+
+    /** Needs new pixels: the original file cannot be used as it is. */
+    private isAltered(image: SelectedImage): boolean {
+        return hasActiveWatermark(this.watermarkConfig) || (this.isFilterEnabled && !!image.appliedFilterColor);
+    }
+
+    /** The image at the requested size, with the tint and the watermark applied. */
+    private async renderImage(image: SelectedImage, width?: number, height?: number): Promise<HTMLCanvasElement> {
+        const canvas = await this.drawToCanvas(this.getDrawableSource(image), width, height);
+        applyWatermarkToCanvas(canvas, this.watermarkConfig);
+        return canvas;
+    }
+
+    private async encodeWithFingerprint(canvas: HTMLCanvasElement, format: RasterFormat, quality?: number): Promise<Blob> {
+        if (!this.isFingerprintActive()) return encodeCanvas(canvas, format, { quality });
+
+        const source = isOpaqueFormat(format) ? flattenCanvas(canvas) : canvas;
+        const { code, mode } = this.fingerprintConfig;
+        if (format === 'BMP') {
+            if (!embedLsbFingerprintOnCanvas(source, code)) throw new Error('The image is too small for the fingerprint');
+            return encodeCanvas(source, format);
+        }
+        return embedFingerprintInRasterBlob(await encodeCanvas(source, format, { quality }), format, code, mode, source);
+    }
+
+    private async buildSvg(image: SelectedImage): Promise<Blob> {
+        const source = this.isAltered(image)
+            ? (await this.renderImage(image)).toDataURL('image/png')
+            : image.preview;
+        const metadata = this.isFingerprintActive()
+            ? `\n    <metadata id="digital-fingerprint"><dfp:fingerprint xmlns:dfp="https://firmas.app/fingerprint/1.0">${this.escapeHtmlAttr(this.fingerprintConfig.code.trim())}</dfp:fingerprint></metadata>`
+            : '';
+        return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${image.width}" height="${image.height}" viewBox="0 0 ${image.width} ${image.height}">${metadata}
+    <image href="${source}" width="100%" height="100%" />
+</svg>`], { type: 'image/svg+xml' });
+    }
+
+    private async embedInPdf(doc: PDFDocument, image: SelectedImage): Promise<PDFImage | PDFEmbeddedPage> {
+        if (!this.isAltered(image)) {
+            if (image.sourceIsPdf) {
+                const [page] = await doc.embedPdf(await image.file.arrayBuffer(), [image.pageIndex ?? 0]);
+                return page;
+            }
+            // JPG and PNG go in as they are; anything else needs the canvas
+            const blob = image.decodedBlob || image.file;
+            try {
+                if (blob.type === 'image/jpeg') return await doc.embedJpg(await blob.arrayBuffer());
+                if (blob.type === 'image/png') return await doc.embedPng(await blob.arrayBuffer());
+            } catch (err) {
+                console.warn('Embedding through a canvas:', image.name, err);
+            }
+        }
+        const png = await encodeCanvas(await this.renderImage(image), 'PNG');
+        return doc.embedPng(await png.arrayBuffer());
+    }
+
+    private async buildPdf(image: SelectedImage, options: PdfOptions): Promise<Uint8Array> {
+        const doc = await PDFDocument.create();
+        const embedded = await this.embedInPdf(doc, image);
+        const isVectorPage = embedded instanceof PDFEmbeddedPage;
+
+        const sourceBlob = image.decodedBlob || image.file;
+        const dpi = isVectorPage ? PDF_POINTS_PER_INCH
+            : image.sourceIsPdf ? PDF_POINTS_PER_INCH * PDF_RENDER_SCALE
+            : this.getImageDPI(await sourceBlob.arrayBuffer(), sourceBlob.type);
+        let width = embedded.width * PDF_POINTS_PER_INCH / dpi;
+        let height = embedded.height * PDF_POINTS_PER_INCH / dpi;
+
+        const margin = options.coverSpace ? 0 : options.margin;
+        const [pageWidth, pageHeight] = PDF_PAGE_SIZES[options.pageSize] ?? [width + margin * 2, height + margin * 2];
+        const page = doc.addPage([pageWidth, pageHeight]);
+
+        let scale = 1;
+        if (options.coverSpace) scale = Math.max(pageWidth / width, pageHeight / height);
+        else if (options.fitToPage) scale = Math.min(1, (pageWidth - margin * 2) / width, (pageHeight - margin * 2) / height);
+        width *= scale;
+        height *= scale;
+
+        const placement = {
+            x: options.centerHorizontal ? (pageWidth - width) / 2 : margin,
+            y: options.centerVertical ? (pageHeight - height) / 2 : pageHeight - height - margin,
+            width, height
+        };
+        if (isVectorPage) page.drawPage(embedded, placement);
+        else page.drawImage(embedded, placement);
+
+        if (this.isFingerprintActive()) applyPdfFingerprint(doc, this.fingerprintConfig.code);
+        return doc.save();
+    }
+
+    private getDefaultPdfOptions(image: SelectedImage): PdfOptions {
+        const isPdf = !!image.sourceIsPdf;
+        return {
+            pageSize: isPdf ? 'Original' : 'A4',
+            margin: isPdf ? 0 : 20,
+            centerHorizontal: !isPdf,
+            centerVertical: !isPdf,
+            fitToPage: !isPdf,
+            coverSpace: false
+        };
     }
 
     private async getBase64Data(image: SelectedImage): Promise<string> {
-        try {
-            const wmActive = hasActiveWatermark(this.watermarkConfig);
-            const fpActive = this.fingerprintConfig.enabled && this.fingerprintConfig.code.trim().length > 0;
-
-            // If it's a PDF, extract exactly that page as its own PDF
-            if (image.sourceIsPdf) {
-                const pdfBytes = await image.file.arrayBuffer();
-                const srcDoc = await PDFDocument.load(pdfBytes);
-                const singlePageDoc = await PDFDocument.create();
-
-                const pageIdx = image.pageIndex !== undefined ? image.pageIndex : 0;
-                const [copiedPage] = await singlePageDoc.copyPages(srcDoc, [pageIdx]);
-                singlePageDoc.addPage(copiedPage);
-
-                if (fpActive) {
-                    applyPdfFingerprint(singlePageDoc, this.fingerprintConfig.code);
-                }
-
-                return await singlePageDoc.saveAsBase64({ dataUri: true });
-            }
-
-            // If watermark, filter, or invisible fingerprint is active, render through canvas and embed
-            if (wmActive || fpActive || this.isFilterEnabled) {
-                const usePreview = this.isFilterEnabled;
-                const canvas = await this.imageToCanvas(image.file, undefined, undefined, usePreview ? image.preview : undefined, image.decodedBlob);
-                if (wmActive) {
-                    applyWatermarkToCanvas(canvas, this.watermarkConfig);
-                }
-                if (fpActive) {
-                    const rawBlob = await new Promise<Blob>((resolve, reject) => {
-                        canvas.toBlob((b) => b ? resolve(b) : reject(new Error('Error generando PNG')), 'image/png');
-                    });
-                    const fpBlob = await embedFingerprintInRasterBlob(rawBlob, 'PNG', this.fingerprintConfig.code, this.fingerprintConfig.mode, canvas);
-                    return await this.readBlobAsDataUrl(fpBlob);
-                }
-                return canvas.toDataURL('image/png');
-            }
-
-            // Regular image or already a data URL
-            if (image.preview.startsWith('data:')) {
-                return image.preview;
-            } else {
-                // Convert blob URL to data URL
-                const response = await fetch(image.preview);
-                const blob = await response.blob();
-                return await this.readBlobAsDataUrl(blob);
-            }
-        } catch (err) {
-            console.error('Error in getBase64Data:', err);
-            return image.preview; // Fallback
+        // A PDF page stays a PDF, with that page alone
+        if (image.sourceIsPdf) {
+            const bytes = await this.buildPdf(image, this.getDefaultPdfOptions(image));
+            return blobToDataUrl(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
         }
+        if (!this.isAltered(image) && !this.isFingerprintActive()) return image.preview;
+        return blobToDataUrl(await this.encodeWithFingerprint(await this.renderImage(image), 'PNG'));
     }
 
-    private async generateBase64Data(jobId: string) {
-        const job = this.conversionJobs.find(j => j.id === jobId);
-        if (!job) return;
+    private async generateBase64Data(job: ConversionJob) {
+        const [image] = job.images;
+        if (!image) return;
 
-        const results: string[] = [];
-        for (const idx of job.imageIndices) {
-            const img = this.selectedImages[idx];
-            if (!img) continue;
-
-            try {
-                const b64 = await this.getBase64Data(img);
-                results.push(b64);
-
-                // Update progress incrementally
-                const currentIdx = job.imageIndices.indexOf(idx);
-                job.progress = ((currentIdx + 1) / job.imageIndices.length) * 100;
-                this.updateConversionsList();
-            } catch (err) {
-                console.error('Error al generar Base64:', err);
-                results.push('Error al generar Base64');
-            }
+        job.isProcessing = true;
+        this.updateConversionsList();
+        const run = job.base64Run = (job.base64Run ?? 0) + 1;
+        let result = '';
+        try {
+            result = await this.getBase64Data(image);
+        } catch (err) {
+            console.error('Error al generar Base64:', image.name, err);
+            showToast(`No se pudo generar el Base64 de ${image.name}`, 'error');
         }
-
-        job.base64Result = results.join('\n\n---\n\n');
-        job.progress = 100;
+        if (run !== job.base64Run) return; // A newer request replaces this one
+        job.base64Result = result;
         job.isProcessing = false;
         this.updateConversionsList();
     }
@@ -1833,7 +1900,8 @@ export class ImageConverter {
 
         if (this.conversionJobs.length === 0) {
             conversionsList.innerHTML = '<p class="no-conversions">La lista está vacía. Agrega conversiones desde el paso 5.</p>';
-            (document.getElementById('btnDownload') as HTMLButtonElement).disabled = true;
+            this.updateDownloadButton();
+            this.setProgress(0, 0);
             return;
         }
 
@@ -1848,26 +1916,19 @@ export class ImageConverter {
         const listHtml = this.conversionJobs.map((job) => {
             const isBase64 = job.format === 'BASE64';
             const isSVG = job.format === 'SVG';
-            let base64Content = '';
-            if (isBase64) {
-                base64Content = job.base64Result || '';
-                // Fallback while generating if not available yet but single image
-                if (!base64Content && job.imageIndices.length === 1) {
-                    const img = this.selectedImages[job.imageIndices[0]];
-                    if (img) base64Content = img.preview;
-                }
-            }
+            const base64Content = this.escapeHtmlAttr(job.base64Result || '');
+            const isSingle = job.images.length === 1;
 
             return `
             <div class="conversion-item ${job.selected ? 'selected' : ''}">
                 <div class="conversion-item-header">
                     <label class="custom-checkbox"><input type="checkbox" class="job-checkbox" aria-label="Incluir conversión a ${job.format}" data-job-id="${job.id}" ${job.selected ? 'checked' : ''}></label>
                     <span class="conversion-format">${job.format}</span>
-                    <span class="conversion-count">${job.imageIndices.length} imagen(es)</span>
+                    <span class="conversion-count">${job.images.length} ${isSingle ? 'imagen' : 'imágenes'}</span>
                     <button class="btn-remove-conversion" data-job-id="${job.id}" title="Quitar de la lista" aria-label="Quitar de la lista"><i data-lucide="x"></i></button>
                 </div>
                 <div class="conversion-item-images">
-                    ${job.imageIndices.map(idx => `<span>${this.selectedImages[idx]?.name || '—'}</span>`).join('')}
+                    ${job.images.map(img => `<span>${this.escapeHtmlAttr(img.name)}</span>`).join('')}
                 </div>
                 ${hasActiveWatermark(this.watermarkConfig) || (this.fingerprintConfig.enabled && this.fingerprintConfig.code.trim()) ? `
                 <div class="job-protection-badges">
@@ -1887,13 +1948,13 @@ export class ImageConverter {
                 <div class="conversion-item-dimensions">
                     <div class="dimension-input-group">
                         <label>Ancho</label>
-                        <input type="number" class="dimension-input width-input" aria-label="Ancho en píxeles" data-job-id="${job.id}" value="${job.width || ''}" placeholder="Ancho">
+                        <input type="number" class="dimension-input width-input" aria-label="Ancho en píxeles" data-job-id="${job.id}" value="${job.width || ''}" min="1" max="${MAX_CANVAS_SIDE}" placeholder="${isSingle ? 'Ancho' : 'Original'}">
                     </div>
                     <div class="dimension-input-group">
                         <label>Alto</label>
-                        <input type="number" class="dimension-input height-input" aria-label="Alto en píxeles" data-job-id="${job.id}" value="${job.height || ''}" placeholder="Alto">
+                        <input type="number" class="dimension-input height-input" aria-label="Alto en píxeles" data-job-id="${job.id}" value="${job.height || ''}" min="1" max="${MAX_CANVAS_SIDE}" placeholder="${isSingle ? 'Alto' : 'Original'}">
                     </div>
-                    <span class="dimension-hint">px</span>
+                    <span class="dimension-hint">${isSingle ? 'px' : 'px como máximo'}</span>
                 </div>
                 ` : ''}
                 ${job.format === 'PDF' && job.pdfOptions ? `
@@ -1935,10 +1996,7 @@ export class ImageConverter {
                 ` : ''}
                 ${isBase64 ? (job.isProcessing ? `
                 <div class="conversion-progress-inline">
-                    <div class="progress-bar-small">
-                        <div class="progress-fill" style="width: ${job.progress || 0}%"></div>
-                    </div>
-                    <span class="processing-text">Generando Base64… ${Math.round(job.progress || 0)}%</span>
+                    <span class="processing-text">Generando Base64…</span>
                 </div>
                 ` : `
                 <div class="conversion-base64-area">
@@ -1954,20 +2012,10 @@ export class ImageConverter {
         conversionsList.innerHTML = headerHtml + '<div class="conversions-items-container">' + listHtml + '</div>';
         createIcons();
 
-        // Update progress bar preview based ONLY on selected jobs
-        const selectedJobs = this.conversionJobs.filter(j => j.selected);
-        const totalItems = selectedJobs.reduce((acc, job) => acc + job.imageIndices.length, 0);
-        const progressText = document.getElementById('progressText');
-        const progressFill = document.getElementById('progressFill') as HTMLElement;
-        if (progressText) {
-            progressText.textContent = `${totalItems} / ${totalItems} archivos`;
+        if (!this.isConverting) {
+            this.setProgress(0, this.conversionJobs.filter(j => j.selected).reduce((acc, job) => acc + job.images.length, 0));
         }
-        if (progressFill) {
-            progressFill.style.width = '0%';
-        }
-
-        // Update Download button state
-        (document.getElementById('btnDownload') as HTMLButtonElement).disabled = selectedJobs.length === 0;
+        this.updateDownloadButton();
 
         // Select All listener
         const selectAllCb = document.getElementById('selectAllConversions') as HTMLInputElement;
@@ -2005,25 +2053,14 @@ export class ImageConverter {
             input.addEventListener('change', (e) => {
                 const el = e.target as HTMLInputElement;
                 const jobId = el.getAttribute('data-job-id');
-                let value = parseInt(el.value);
                 const job = this.conversionJobs.find(j => j.id === jobId);
+                if (!job) return;
 
-                if (job) {
-                    const firstImg = this.selectedImages[job.imageIndices[0]];
-                    if (el.classList.contains('width-input')) {
-                        if (isNaN(value) || value <= 0) {
-                            value = firstImg?.width || 0;
-                            el.value = value.toString();
-                        }
-                        job.width = value;
-                    } else {
-                        if (isNaN(value) || value <= 0) {
-                            value = firstImg?.height || 0;
-                            el.value = value.toString();
-                        }
-                        job.height = value;
-                    }
-                }
+                const side = el.classList.contains('width-input') ? 'width' : 'height';
+                const value = Math.min(MAX_CANVAS_SIDE, parseInt(el.value) || 0);
+                // Empty means the original size
+                job[side] = value > 0 ? value : (job.images.length === 1 ? job.images[0][side] : undefined);
+                el.value = job[side]?.toString() ?? '';
             });
         });
 
@@ -2038,7 +2075,7 @@ export class ImageConverter {
                     else if (el.classList.contains('center-v-check')) job.pdfOptions.centerVertical = (el as HTMLInputElement).checked;
                     else if (el.classList.contains('fit-check')) job.pdfOptions.fitToPage = (el as HTMLInputElement).checked;
                     else if (el.classList.contains('cover-check')) job.pdfOptions.coverSpace = (el as HTMLInputElement).checked;
-                    else if (el.classList.contains('margin-input')) job.pdfOptions.margin = parseInt(el.value) || 0;
+                    else if (el.classList.contains('margin-input')) job.pdfOptions.margin = Math.max(0, Math.min(MAX_PDF_MARGIN, parseInt(el.value) || 0));
                     else if (el.classList.contains('page-size-select')) job.pdfOptions.pageSize = el.value;
 
                     this.updateConversionsList();
@@ -2071,414 +2108,163 @@ export class ImageConverter {
                 }
             });
         });
+    }
 
-        (document.getElementById('btnDownload') as HTMLButtonElement).disabled = this.conversionJobs.length === 0;
+    private updateDownloadButton() {
+        const button = document.getElementById('btnDownload') as HTMLButtonElement | null;
+        if (button) button.disabled = this.isConverting || !this.conversionJobs.some(job => job.selected);
+    }
+
+    private setProgress(done: number, total: number) {
+        const fill = document.getElementById('progressFill');
+        const label = document.getElementById('progressText');
+        if (fill) fill.style.width = `${total ? (done / total) * 100 : 0}%`;
+        if (label) label.textContent = `${done} / ${total} archivos`;
     }
 
     // ==================== EXECUTION ====================
+    private async convertImage(image: SelectedImage, job: ConversionJob): Promise<OutputFile> {
+        // Slashes would create folders inside the ZIP
+        const baseName = this.stripExtension(image.name).replace(/[\\/:*?"<>|]/g, '-') || 'imagen';
+        const name = `${baseName}.${getExtensionFor(job.format)}`;
+
+        switch (job.format) {
+            case 'BASE64':
+                return { name, blob: new Blob([await this.getBase64Data(image)], { type: 'text/plain' }) };
+            case 'SVG':
+                return { name, blob: await this.buildSvg(image) };
+            case 'PDF': {
+                const bytes = await this.buildPdf(image, job.pdfOptions ?? this.getDefaultPdfOptions(image));
+                return { name, blob: new Blob([bytes as BlobPart], { type: 'application/pdf' }) };
+            }
+            default: {
+                const { width, height } = this.getOutputSize(image, job);
+                const canvas = await this.renderImage(image, width, height);
+                const quality = job.quality === undefined ? undefined : job.quality / 100;
+                return { name, blob: await this.encodeWithFingerprint(canvas, job.format as RasterFormat, quality) };
+            }
+        }
+    }
+
+    /** One image takes the typed size as it is. Several share it as a maximum and keep their proportions. */
+    private getOutputSize(image: SelectedImage, job: ConversionJob): { width: number; height: number } {
+        let width = image.width, height = image.height;
+        if (job.images.length === 1) {
+            width = job.width ?? width;
+            height = job.height ?? height;
+        } else if (job.width || job.height) {
+            const scale = Math.min((job.width ?? Infinity) / width, (job.height ?? Infinity) / height);
+            width *= scale;
+            height *= scale;
+        }
+        const fit = getCanvasFitFactor(width, height);
+        return { width: Math.max(1, Math.round(width * fit)), height: Math.max(1, Math.round(height * fit)) };
+    }
+
     private async executeConversions() {
-        if (this.conversionJobs.length === 0) {
-            alert('No hay conversiones para ejecutar');
-            return;
-        }
+        const jobs = this.conversionJobs.filter(job => job.selected);
+        if (this.isConverting || jobs.length === 0) return;
 
-        const selectedJobs = this.conversionJobs.filter(j => j.selected);
-        if (selectedJobs.length === 0) {
-            alert('Por favor, selecciona al menos una conversión de la lista');
-            return;
-        }
+        this.isConverting = true;
+        this.updateDownloadButton();
 
-        const zip = new JSZip();
-        const downloadedFiles: { name: string; blob: Blob }[] = [];
+        const files: OutputFile[] = [];
+        const failed: string[] = [];
+        const total = jobs.reduce((acc, job) => acc + job.images.length, 0);
+        let done = 0;
+        this.setProgress(0, total);
 
-        // Count total individual images across all SELECTED jobs for progress tracking
-        const totalItems = selectedJobs.reduce((acc, job) => acc + job.imageIndices.length, 0);
-        let processedCount = 0;
-
-        for (const job of selectedJobs) {
-            job.isProcessing = true;
-            job.progress = 0;
-            this.updateConversionsList();
-
-            for (const imgIdx of job.imageIndices) {
-                const image = this.selectedImages[imgIdx];
-                if (!image) {
-                    processedCount++;
-                    continue;
-                }
-
-                const filename = this.stripExtension(image.name);
-                const wmActive = hasActiveWatermark(this.watermarkConfig);
-                const fpCode = this.fingerprintConfig.enabled ? this.fingerprintConfig.code.trim() : '';
-                const fpActive = fpCode.length > 0;
-
-                if (job.format === 'BASE64') {
-                    // Handle BASE64 as .txt file
-                    const b64Data = job.base64Result || await this.getBase64Data(image);
-                    const blob = new Blob([b64Data], { type: 'text/plain' });
-                    downloadedFiles.push({
-                        name: `${filename}.txt`,
-                        blob
-                    });
-                } else if (job.format === 'SVG') {
-                    // Handle SVG export (preserving filter + watermark + invisible fingerprint)
-                    let embeddedSrc = image.preview;
-                    if (!image.sourceIsPdf && (wmActive || this.isFilterEnabled)) {
-                        const canvas = await this.imageToCanvas(
-                            image.file,
-                            image.width,
-                            image.height,
-                            this.isFilterEnabled ? image.preview : undefined,
-                            image.decodedBlob
-                        );
-                        if (wmActive) {
-                            applyWatermarkToCanvas(canvas, this.watermarkConfig);
-                        }
-                        embeddedSrc = canvas.toDataURL('image/png');
-                    }
-
-                    const metadataBlock = fpActive
-                        ? `\n    <metadata id="digital-fingerprint"><dfp:fingerprint xmlns:dfp="https://firmas.app/fingerprint/1.0">${this.escapeHtmlAttr(fpCode)}</dfp:fingerprint></metadata>`
-                        : '';
-
-                    const svgString = `<svg xmlns="http://www.w3.org/2000/svg" width="${image.width}" height="${image.height}" viewBox="0 0 ${image.width} ${image.height}">${metadataBlock}
-    <image href="${embeddedSrc}" width="100%" height="100%" />
-</svg>`;
-                    const blob = new Blob([svgString], { type: 'image/svg+xml' });
-                    downloadedFiles.push({
-                        name: `${filename}.svg`,
-                        blob
-                    });
-                } else if (job.format === 'PDF') {
-                    // Handle PDF export
-                    const pdfDoc = await PDFDocument.create();
-                    const options = job.pdfOptions || {
-                        centerHorizontal: true,
-                        centerVertical: true,
-                        margin: 20,
-                        pageSize: 'A4',
-                        fitToPage: true,
-                        coverSpace: false
-                    };
-
-                    const isPdf = !!image.sourceIsPdf;
-                    const sourceBlob = image.decodedBlob || image.file;
-                    let imgBytes;
-                    let pdfObject: any;
-
-                    if (isPdf && !wmActive) {
-                        imgBytes = await image.file.arrayBuffer();
-                        const pageIdx = image.pageIndex !== undefined ? image.pageIndex : 0;
-                        const [embeddedPage] = await pdfDoc.embedPdf(imgBytes, [pageIdx]);
-                        pdfObject = embeddedPage;
-                    } else if (!isPdf && (wmActive || this.isFilterEnabled)) {
-                        // Render through canvas so watermark and/or color filter are baked into PDF cleanly
-                        const canvas = await this.imageToCanvas(
-                            image.file,
-                            undefined,
-                            undefined,
-                            this.isFilterEnabled ? image.preview : undefined,
-                            image.decodedBlob
-                        );
-                        if (wmActive) {
-                            applyWatermarkToCanvas(canvas, this.watermarkConfig);
-                        }
-                        const dataUrl = canvas.toDataURL('image/png');
-                        imgBytes = await (await fetch(dataUrl)).arrayBuffer();
-                        pdfObject = await pdfDoc.embedPng(imgBytes);
-                    } else {
-                        imgBytes = await sourceBlob.arrayBuffer();
-                        const isJpg = sourceBlob.type === 'image/jpeg' || (!image.decodedBlob && (image.name.toLowerCase().endsWith('.jpg') || image.name.toLowerCase().endsWith('.jpeg')));
-
-                        try {
-                            if (isJpg) {
-                                pdfObject = await pdfDoc.embedJpg(imgBytes);
-                            } else {
-                                // Try PNG, if fail try JPG (sometimes extensions are wrong)
-                                try {
-                                    pdfObject = await pdfDoc.embedPng(imgBytes);
-                                } catch {
-                                    pdfObject = await pdfDoc.embedJpg(imgBytes);
-                                }
-                            }
-                        } catch (e) {
-                            console.error('Error embedding image in PDF:', e);
-                            // Fallback: draw to canvas and then embed
-                            const canvas = await this.imageToCanvas(image.file, undefined, undefined, undefined, image.decodedBlob);
-                            if (wmActive) {
-                                applyWatermarkToCanvas(canvas, this.watermarkConfig);
-                            }
-                            const dataUrl = canvas.toDataURL('image/png');
-                            const fallbackBytes = await (await fetch(dataUrl)).arrayBuffer();
-                            pdfObject = await pdfDoc.embedPng(fallbackBytes);
-                        }
-                    }
-
-                    // Define page sizes in points (72 points per inch)
-                    const pageSizes: { [key: string]: [number, number] } = {
-                        'A4': [595.28, 841.89],
-                        'Letter': [612, 792],
-                        'Legal': [612, 1008]
-                    };
-
-                    let pageWidth, pageHeight;
-                    if (options.pageSize === 'Original') {
-                        // Assuming 72 DPI if we can't detect it, or use image size
-                        pageWidth = pdfObject.width;
-                        pageHeight = pdfObject.height;
-                    } else {
-                        [pageWidth, pageHeight] = pageSizes[options.pageSize] || pageSizes['A4'];
-                    }
-
-                    const page = pdfDoc.addPage([pageWidth, pageHeight]);
-
-                    const dpi = isPdf ? 72 : this.getImageDPI(imgBytes, sourceBlob.type);
-                    const scaleFactor = 72 / dpi;
-
-                    let imgWidth = pdfObject.width * scaleFactor;
-                    let imgHeight = pdfObject.height * scaleFactor;
-
-                    if (options.coverSpace) {
-                        const scale = Math.max(pageWidth / imgWidth, pageHeight / imgHeight);
-                        imgWidth *= scale;
-                        imgHeight *= scale;
-                    } else if (options.fitToPage) {
-                        const maxWidth = pageWidth - (options.margin * 2);
-                        const maxHeight = pageHeight - (options.margin * 2);
-                        const scale = Math.min(maxWidth / imgWidth, maxHeight / imgHeight, 1);
-                        imgWidth *= scale;
-                        imgHeight *= scale;
-                    }
-
-                    let x = options.margin;
-                    let y = pageHeight - imgHeight - options.margin;
-
-                    if (options.centerHorizontal) {
-                        x = (pageWidth - imgWidth) / 2;
-                    }
-                    if (options.centerVertical) {
-                        y = (pageHeight - imgHeight) / 2;
-                    }
-
-                    if (isPdf && !wmActive) {
-                        page.drawPage(pdfObject, {
-                            x, y,
-                            width: imgWidth,
-                            height: imgHeight,
-                        });
-                    } else {
-                        page.drawImage(pdfObject, {
-                            x, y,
-                            width: imgWidth,
-                            height: imgHeight,
-                        });
-                    }
-
-                    if (fpActive) {
-                        applyPdfFingerprint(pdfDoc, fpCode);
-                    }
-
-                    const pdfBytes = await pdfDoc.save();
-                    const blob = new Blob([pdfBytes.buffer as any], { type: 'application/pdf' });
-                    downloadedFiles.push({
-                        name: `${filename}.pdf`,
-                        blob
-                    });
-                } else {
-                    // Handle regular formats via canvas
-                    const isPdfInput = !!image.sourceIsPdf;
-                    const usePreview = isPdfInput || this.isFilterEnabled;
-                    const canvas = await this.imageToCanvas(image.file, job.width, job.height, usePreview ? image.preview : undefined, image.decodedBlob);
-                    if (wmActive) {
-                        applyWatermarkToCanvas(canvas, this.watermarkConfig);
-                    }
-                    const newFileName = this.getFileName(filename, job.format);
-                    const mimeType = this.getMimeType(job.format);
-
+        try {
+            for (const job of jobs) {
+                for (const image of [...job.images]) {
                     try {
-                        let exportCanvasForBlob: HTMLCanvasElement = canvas;
-                        if (mimeType === 'image/jpeg') {
-                            const tmp = document.createElement('canvas');
-                            tmp.width = canvas.width;
-                            tmp.height = canvas.height;
-                            const tctx = tmp.getContext('2d')!;
-                            tctx.fillStyle = '#fff';
-                            tctx.fillRect(0, 0, tmp.width, tmp.height);
-                            tctx.drawImage(canvas, 0, 0);
-                            exportCanvasForBlob = tmp;
-                        }
-
-                        let blob = await new Promise<Blob>((resolve, reject) => {
-                            exportCanvasForBlob.toBlob((blobData) => {
-                                if (blobData) resolve(blobData);
-                                else reject(new Error('Error al generar imagen'));
-                            }, mimeType, job.quality ? job.quality / 100 : undefined);
-                        });
-
-                        if (fpActive) {
-                            blob = await embedFingerprintInRasterBlob(
-                                blob,
-                                job.format,
-                                fpCode,
-                                this.fingerprintConfig.mode,
-                                exportCanvasForBlob
-                            );
-                        }
-
-                        downloadedFiles.push({ name: newFileName, blob });
-                    } catch (error) {
-                        console.error('Error converting:', error);
+                        files.push(await this.convertImage(image, job));
+                    } catch (err) {
+                        // One bad image must not lose the rest
+                        console.error('Error converting:', image.name, job.format, err);
+                        failed.push(`${image.name} (${job.format})`);
                     }
+                    this.setProgress(++done, total);
+                    await new Promise(r => setTimeout(r)); // Lets the progress bar paint
                 }
-
-                processedCount++;
-
-                // Update global progress bar
-                const progressFill = document.getElementById('progressFill') as HTMLElement;
-                const progressText = document.getElementById('progressText');
-                if (progressFill && progressText) {
-                    const percentage = (processedCount / totalItems) * 100;
-                    progressFill.style.width = `${percentage}%`;
-                    const remaining = totalItems - processedCount;
-                    progressText.textContent = `${remaining} / ${totalItems} archivos`;
-                }
-
-                // Update job progress if needed (optional)
-                job.progress = (job.imageIndices.indexOf(imgIdx) + 1) / job.imageIndices.length * 100;
-
-                // Small delay to make the process visible
-                await new Promise(r => setTimeout(r, 40));
             }
 
-            job.isProcessing = false;
-            this.updateConversionsList();
+            if (files.length === 1) downloadBlob(files[0].blob, files[0].name);
+            else if (files.length > 1) downloadBlob(await this.zipFiles(files), 'conversiones.zip');
+            this.reportResult(files.length, failed, jobs);
+        } catch (err) {
+            console.error('Error preparing the download:', err);
+            showToast('No se pudo preparar la descarga', 'error');
+        } finally {
+            this.isConverting = false;
+            this.updateDownloadButton();
         }
+    }
 
-        // Final Download Logic
-        if (downloadedFiles.length > 1) {
-            for (const file of downloadedFiles) {
-                // Handle duplicate names in zip
-                let finalName = file.name;
-                let counter = 1;
-                while (zip.file(finalName)) {
-                    const parts = file.name.split('.');
-                    const ext = parts.pop();
-                    finalName = `${parts.join('.')}_(${counter}).${ext}`;
-                    counter++;
-                }
-                zip.file(finalName, file.blob);
-            }
-            const zipBlob = await zip.generateAsync({ type: 'blob' });
-            this.downloadFile(zipBlob, 'conversiones.zip');
-        } else if (downloadedFiles.length === 1) {
-            this.downloadFile(downloadedFiles[0].blob, downloadedFiles[0].name);
+    private reportResult(converted: number, failed: string[], jobs: ConversionJob[]) {
+        const unmarked = this.isFingerprintActive()
+            ? [...new Set(jobs.map(job => job.format).filter(format => !FINGERPRINT_FORMATS.includes(format)))]
+            : [];
+        if (failed.length > 0) {
+            const names = failed.slice(0, 3).join(', ') + (failed.length > 3 ? '…' : '');
+            showToast(`No se pudo convertir: ${names}`, converted > 0 ? 'warning' : 'error');
+        } else if (unmarked.length > 0) {
+            showToast(`${unmarked.join(' y ')} no admite huella digital: se descargó sin ella`, 'warning');
+        } else if (this.fingerprintConfig.enabled && !this.isFingerprintActive()) {
+            showToast('Se descargó sin huella digital: falta escribir el código', 'warning');
+        } else {
+            showToast(converted === 1 ? '1 archivo convertido' : `${converted} archivos convertidos`);
         }
-
-        // Reset for next time after a short delay
-        setTimeout(() => {
-            const progressFill = document.getElementById('progressFill') as HTMLElement;
-            const progressText = document.getElementById('progressText');
-            if (progressFill) progressFill.style.width = '0%';
-            if (progressText) progressText.textContent = '0 / 0 archivos';
-        }, 1500);
     }
 
-
-
-    private downloadFile(blob: Blob, filename: string) {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+    private zipFiles(files: OutputFile[]): Promise<Blob> {
+        const zip = new JSZip();
+        for (const { name, blob } of files) {
+            const ext = this.getExtension(name);
+            let unique = name;
+            for (let i = 1; zip.file(unique); i++) unique = `${this.stripExtension(name)}_(${i}).${ext}`;
+            zip.file(unique, blob);
+        }
+        return zip.generateAsync({ type: 'blob' });
     }
 
-    private async imageToCanvas(file: File, targetWidth?: number, targetHeight?: number, dataUrl?: string, blob?: Blob): Promise<HTMLCanvasElement> {
-        return new Promise((resolve, reject) => {
-            const src = dataUrl || null;
-            const sourceBlob = blob || file;
+    private async drawToCanvas(source: string | Blob, targetWidth?: number, targetHeight?: number): Promise<HTMLCanvasElement> {
+        const img = new Image();
+        img.src = typeof source === 'string' ? source : await blobToDataUrl(source);
+        await img.decode();
 
-            const handleImage = (imageUrl: string) => {
-                const img = new Image();
-                img.onload = () => {
-                    const canvas = document.createElement('canvas');
-                    const width = targetWidth || img.width;
-                    const height = targetHeight || img.height;
-                    canvas.width = width;
-                    canvas.height = height;
-                    const ctx = canvas.getContext('2d')!;
-                    ctx.imageSmoothingEnabled = true;
-                    ctx.imageSmoothingQuality = 'high';
-                    ctx.drawImage(img, 0, 0, width, height);
-                    resolve(canvas);
-                };
-                img.onerror = () => reject(new Error('Error al cargar la imagen'));
-                img.src = imageUrl;
-            };
-
-            if (src) {
-                handleImage(src);
-            } else {
-                const reader = new FileReader();
-                reader.onload = (e) => handleImage(e.target?.result as string);
-                reader.onerror = () => reject(new Error('Error al leer el archivo'));
-                reader.readAsDataURL(sourceBlob);
-            }
-        });
-    }
-
-    private getMimeType(format: string): string {
-        const mimeTypes: { [key: string]: string } = {
-            PNG: 'image/png',
-            JPG: 'image/jpeg',
-            WEBP: 'image/webp',
-            BMP: 'image/bmp',
-            TIFF: 'image/tiff',
-            SVG: 'image/svg+xml',
-            ICO: 'image/x-icon'
-        };
-        return mimeTypes[format] || 'image/png';
-    }
-
-    private getFileName(baseName: string, format: string): string {
-        const extensions: { [key: string]: string } = {
-            PNG: 'png',
-            JPG: 'jpg',
-            WEBP: 'webp',
-            BMP: 'bmp',
-            TIFF: 'tiff',
-            SVG: 'svg',
-            ICO: 'ico'
-        };
-        return `${baseName}.${extensions[format] || format.toLowerCase()}`;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetWidth || img.width;
+        canvas.height = targetHeight || img.height;
+        const ctx = canvas.getContext('2d')!;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas;
     }
 
     private getImageDPI(buffer: ArrayBuffer, type: string): number {
         const view = new DataView(buffer);
-        if (type === 'image/jpeg' || type === 'image/jpg') {
-            // Check JFIF APP0
-            for (let i = 0; i < view.byteLength - 16; i++) {
-                if (view.getUint8(i) === 0xFF && view.getUint8(i + 1) === 0xE0) {
-                    const unit = view.getUint8(i + 13);
-                    const x = view.getUint16(i + 14);
-                    if (unit === 1) return x; // pixels per inch
-                    if (unit === 2) return Math.round(x * 2.54); // pixels per cm to inch
-                }
+        const isTag = (at: number, tag: string) => [...tag].every((char, i) => view.getUint8(at + i) === char.charCodeAt(0));
+        let dpi = 0;
+
+        if (type === 'image/jpeg' && view.byteLength > 18) {
+            // The JFIF header, when present, is the first segment
+            if (view.getUint16(2) === 0xFFE0 && isTag(6, 'JFIF')) {
+                const unit = view.getUint8(13);
+                if (unit === 1) dpi = view.getUint16(14); // pixels per inch
+                if (unit === 2) dpi = view.getUint16(14) * 2.54; // pixels per cm
             }
         } else if (type === 'image/png') {
-            // Check pHYs chunk
-            for (let i = 0; i < view.byteLength - 20; i++) {
-                if (view.getUint8(i) === 0x70 && view.getUint8(i + 1) === 0x48 && view.getUint8(i + 2) === 0x79 && view.getUint8(i + 3) === 0x53) {
-                    const x = view.getUint32(i + 4);
-                    const unit = view.getUint8(i + 12);
-                    if (unit === 1) return Math.round(x * 0.0254); // pixels per meter to inch
+            // Walk the chunks up to the pixels looking for pHYs
+            for (let at = 8; at + 21 <= view.byteLength && !isTag(at + 4, 'IDAT'); at += 12 + view.getUint32(at)) {
+                if (isTag(at + 4, 'pHYs') && view.getUint8(at + 16) === 1) {
+                    dpi = view.getUint32(at + 8) * 0.0254; // pixels per metre
+                    break;
                 }
             }
         }
-        return 72; // Default
+        return dpi >= 1 ? Math.round(dpi) : PDF_POINTS_PER_INCH;
     }
 
     // ==================== BUTTONS ====================
@@ -2496,7 +2282,7 @@ export class ImageConverter {
         const btnCancel = document.getElementById('btnCancel');
         if (btnCancel) {
             btnCancel.addEventListener('click', () => {
-                window.location.pathname = '/Workspace';
+                pageRouter.navigateTo('/Workspace'); // Reloading would lose the signature
             });
         }
 

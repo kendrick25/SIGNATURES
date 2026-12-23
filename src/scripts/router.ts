@@ -1,5 +1,6 @@
 import { ImageConverter } from '@/scripts/converter';
 import { setWorkspaceActive, signaturePad } from '@/scripts/state';
+import { closeOpenDialog } from '@/scripts/dialog';
 
 type PageType = 'workspace' | 'converter';
 
@@ -44,13 +45,14 @@ export class PageRouter {
     }
 
     private getPageFromPath(path: string): PageType {
-        if (path.includes('/Convertir') || path === '/Convertir') {
+        if (path.toLowerCase().includes('/convertir')) {
             return 'converter';
         }
         return 'workspace';
     }
 
     private renderPage(page: PageType) {
+        closeOpenDialog();
         const converterPage = document.getElementById('converterPage') as HTMLElement;
         const appMainLayout = document.querySelector('.app-main-layout') as HTMLElement;
 
@@ -60,11 +62,6 @@ export class PageRouter {
             if (converterPage) converterPage.style.display = 'flex';
 
             setWorkspaceActive(false);
-
-            // Disable signaturePad to prevent drawing on hidden canvas
-            if (signaturePad) {
-                signaturePad.off();
-            }
 
             document.body.style.cursor = 'default';
             // Clear all workspace-related body classes
@@ -85,9 +82,7 @@ export class PageRouter {
 
             setWorkspaceActive(true);
 
-            // Re-enable and refresh workspace
             if (signaturePad) {
-                signaturePad.on();
                 // Trigger a resize event to ensure the canvas adapts to being visible again
                 window.dispatchEvent(new Event('resize'));
             }
