@@ -9,7 +9,7 @@ import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelSt
 import { i18n, createIcons } from '@/scripts/data';
 import { updateExportDpi, updateExportQuality } from '@/scripts/main';
 import { openDialog } from '@/scripts/dialog';
-import { AdvancedStrokeRenderer } from '@/scripts/advanced-renderer';
+import { buildStrokeShape, fillShape, paintStroke, strokeToSvg, type Stroke } from '@/scripts/stroke-engine';
 
 export function updateHintVisibility(forceHide = false) {
     const hintEl = document.getElementById('canvasHint');
@@ -46,7 +46,7 @@ export function undo() {
         redoStack.push({ data: currentData, selection: currentSelection });
 
         const lastState = history.pop()!;
-        signaturePad.fromData(lastState.data);
+        safeFromData(lastState.data);
         setSelectedIndices(lastState.selection || []);
 
         updateHintVisibility();
@@ -68,7 +68,7 @@ export function redo() {
         history.push({ data: currentData, selection: currentSelection });
 
         const nextState = redoStack.pop()!;
-        signaturePad.fromData(nextState.data);
+        safeFromData(nextState.data);
         setSelectedIndices(nextState.selection || []);
 
         updateHintVisibility();
@@ -144,158 +144,20 @@ function getThicknessRange(type: string, baseThickness: number) {
 export function safeFromData(data: any[]) {
     if (!signaturePad) return;
 
-    const oldDist = signaturePad.minDistance;
-    const oldThrottle = signaturePad.throttle;
-
-    signaturePad.minDistance = 0;
-    signaturePad.throttle = 0;
-
-    // Use AdvancedStrokeRenderer for high-quality, dot-free rendering on main canvas
+    const strokes = JSON.parse(JSON.stringify(data));
     signaturePad.clear(); // This is the patched clear that also cleans sctx and physical canvas
+    strokes.forEach((stroke: Stroke) => paintStroke(ctx, stroke));
 
-    // Use the ctx from state, which is already configured with margin in resizeCanvas
-    const advancedRenderer = new AdvancedStrokeRenderer(ctx, ratio);
-    data.forEach(stroke => {
-        const s = stroke as any;
-        advancedRenderer.renderStroke(stroke, s.strokeType || State.currentStrokeType);
-    });
-
-    // We still update signaturePad's internal data so undo/redo works
-    (signaturePad as any)._data = JSON.parse(JSON.stringify(data));
-
-    signaturePad.minDistance = oldDist;
-    signaturePad.throttle = oldThrottle;
-
-    // Reapply current stroke type settings (for future drawing)
-    updateStrokeStyles();
+    // Hand the strokes to signature_pad without letting it paint them with its own brush
+    const pad = signaturePad as any;
+    pad._data = strokes;
+    pad._isEmpty = strokes.length === 0;
 }
 
 export function updateStrokeStyles() {
     const widths = getThicknessRange(State.currentStrokeType, State.currentThickness);
     signaturePad.minWidth = widths.min;
     signaturePad.maxWidth = widths.max;
-
-    // Advanced smoothing based on user preference
-    const baseWeight = 0.05 + (State.smoothing * 0.9); // 0.05 to 0.95
-    const baseDistance = 0.1 + (State.smoothing * 5.9); // 0.1 to 6.0
-
-    // Type-specific adjustments for optimal quality
-    let velocityWeight = baseWeight;
-    let minDistance = baseDistance;
-
-    switch (State.currentStrokeType) {
-        case 'marker':
-            // Sharp, precise, minimal smoothing
-            velocityWeight = Math.min(baseWeight, 0.3);
-            minDistance = Math.min(baseDistance, 0.8);
-            signaturePad.velocityFilterWeight = velocityWeight;
-            signaturePad.minDistance = minDistance;
-            break;
-
-        case 'pen':
-            // Smooth ballpoint feel
-            velocityWeight = 0.4 + (State.smoothing * 0.5); // 0.4 to 0.9
-            minDistance = 0.5 + (State.smoothing * 2.5); // 0.5 to 3.0
-            signaturePad.velocityFilterWeight = velocityWeight;
-            signaturePad.minDistance = minDistance;
-            break;
-
-        case 'brush':
-            // Organic, flowing, highly responsive
-            velocityWeight = 0.7 + (State.smoothing * 0.25); // 0.7 to 0.95
-            minDistance = 1.0 + (State.smoothing * 4.0); // 1.0 to 5.0
-            signaturePad.velocityFilterWeight = velocityWeight;
-            signaturePad.minDistance = minDistance;
-            break;
-
-        case 'fine':
-            // Ultra-precise, minimal filtering
-            velocityWeight = Math.min(baseWeight, 0.2);
-            minDistance = Math.min(baseDistance, 0.5);
-            signaturePad.velocityFilterWeight = velocityWeight;
-            signaturePad.minDistance = minDistance;
-            break;
-
-        case 'natural':
-        default:
-            // Natural handwriting
-            velocityWeight = 0.5 + (State.smoothing * 0.4); // 0.5 to 0.9
-            minDistance = 0.8 + (State.smoothing * 3.2); // 0.8 to 4.0
-            signaturePad.velocityFilterWeight = velocityWeight;
-            signaturePad.minDistance = minDistance;
-            break;
-    }
-
-    const ctx = (signaturePad as any)._ctx as CanvasRenderingContext2D;
-    if (ctx) {
-        // Enable high-quality rendering
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        // Type-specific rendering
-        switch (State.currentStrokeType) {
-            case 'marker':
-                // Sharp, technical
-                ctx.lineJoin = 'miter';
-                ctx.lineCap = 'square';
-                ctx.miterLimit = 10;
-                ctx.shadowBlur = 0;
-                ctx.shadowColor = 'transparent';
-                break;
-
-            case 'pen':
-                // Smooth ballpoint with subtle depth
-                ctx.lineJoin = 'round';
-                ctx.lineCap = 'round';
-                if (State.colorQuality > 1.05) {
-                    ctx.shadowBlur = (State.colorQuality - 1.0) * 2;
-                    ctx.shadowColor = signaturePad.penColor;
-                } else {
-                    ctx.shadowBlur = 0.5;
-                    ctx.shadowColor = signaturePad.penColor;
-                }
-                break;
-
-            case 'brush':
-                // Organic, textured appearance
-                ctx.lineJoin = 'round';
-                ctx.lineCap = 'round';
-                if (State.colorQuality > 1.05) {
-                    ctx.shadowBlur = (State.colorQuality - 1.0) * 5;
-                    ctx.shadowColor = signaturePad.penColor;
-                } else {
-                    ctx.shadowBlur = 1.5;
-                    ctx.shadowColor = signaturePad.penColor;
-                }
-                // Slightly transparent for layering effect
-                ctx.globalAlpha = 0.95;
-                break;
-
-            case 'fine':
-                // Ultra-crisp, no effects
-                ctx.lineJoin = 'round';
-                ctx.lineCap = 'round';
-                ctx.shadowBlur = 0;
-                ctx.shadowColor = 'transparent';
-                ctx.globalAlpha = 1.0;
-                break;
-
-            case 'natural':
-            default:
-                // Natural handwriting
-                ctx.lineJoin = 'round';
-                ctx.lineCap = 'round';
-                if (State.colorQuality > 1.05) {
-                    ctx.shadowBlur = (State.colorQuality - 1.0) * 3;
-                    ctx.shadowColor = signaturePad.penColor;
-                } else {
-                    ctx.shadowBlur = 0.3;
-                    ctx.shadowColor = signaturePad.penColor;
-                }
-                ctx.globalAlpha = 1.0;
-                break;
-        }
-    }
     updateStrokePreview();
 }
 
@@ -500,58 +362,21 @@ export function updateStrokePreview() {
 
     pctx.clearRect(0, 0, w, h);
     const color = hexToRgba(State.lastBaseColor, State.currentAlpha);
-    pctx.strokeStyle = color;
-    pctx.lineCap = 'round';
-    pctx.lineJoin = 'round';
-    pctx.shadowBlur = 0;
-    pctx.shadowColor = 'transparent';
-
-    // Apply specific styles for differentiation in preview
-    switch (State.currentStrokeType) {
-        case 'marker':
-            pctx.lineJoin = 'miter';
-            break;
-        case 'brush':
-            pctx.shadowBlur = 0.5;
-            pctx.shadowColor = color;
-            break;
-    }
-
-    const centerY = h / 2;
-    const startX = w * 0.15;
-    const endX = w * 0.85;
-
-    const range = getThicknessRange(State.currentStrokeType, State.currentThickness);
-    const minW = range.min;
-    const maxW = range.max;
-
-    const points = 40;
-    pctx.beginPath();
-    for (let i = 0; i <= points; i++) {
-        const t = i / points;
-        const x = startX + (endX - startX) * t;
-        const angle = t * Math.PI;
-        const swing = Math.sin(angle * 2) * (h * 0.2);
-        const y = centerY + swing;
-
-        const pressure = 0.3 + Math.sin(t * Math.PI) * 0.7;
-        const currentW = minW + (maxW - minW) * pressure;
-
-        if (i === 0) {
-            pctx.moveTo(x, y);
-        } else {
-            const prevT = (i - 1) / points;
-            const prevX = startX + (endX - startX) * prevT;
-            const prevSwing = Math.sin(prevT * Math.PI * 2) * (h * 0.2);
-            const prevY = centerY + prevSwing;
-
-            pctx.beginPath();
-            pctx.moveTo(prevX, prevY);
-            pctx.lineTo(x, y);
-            pctx.lineWidth = currentW;
-            pctx.stroke();
-        }
-    }
+    const { min, max } = getThicknessRange(State.currentStrokeType, State.currentThickness);
+    const steps = 60;
+    const points = Array.from({ length: steps + 1 }, (_, i) => {
+        const t = i / steps;
+        return {
+            x: w * (0.15 + 0.7 * t),
+            y: h * (0.5 + 0.2 * Math.sin(t * Math.PI * 2)),
+            time: 0,
+            pressure: 0.5,
+            // Thicker on the way down, as in handwriting
+            weight: 0.5 + 0.4 * Math.cos(t * Math.PI * 2)
+        };
+    });
+    const shape = buildStrokeShape({ points, minWidth: min, maxWidth: max, strokeType: State.currentStrokeType });
+    fillShape(pctx, shape, color);
 }
 
 // --- Export & Toast Logic from original canvas.js ---
@@ -663,35 +488,11 @@ function getExportCanvas() {
     }
 
     // 6. Draw Strokes
-    if (data.length > 0) {
-        const totalContentScale = fitScale * renderScale;
-        const scaledData = data.map(stroke => {
-            if (!stroke) return stroke;
-            const clone = JSON.parse(JSON.stringify(stroke));
-            if (clone.minWidth !== undefined) clone.minWidth *= totalContentScale;
-            if (clone.maxWidth !== undefined) clone.maxWidth *= totalContentScale;
-            if (clone.points) {
-                clone.points.forEach((p: any) => {
-                    p.x = ((p.x - baseMinX) * fitScale + shiftX) * renderScale;
-                    p.y = ((p.y - baseMinY) * fitScale + shiftY) * renderScale;
-                });
-            }
-            return clone;
-        });
-
-        // Use AdvancedStrokeRenderer instead of SignaturePad for high-quality export
-        const advancedRenderer = new AdvancedStrokeRenderer(ectx, 1);
-
-        scaledData.forEach(stroke => {
-            // Ensure stroke has points
-            if (!stroke || !stroke.points || stroke.points.length === 0) return;
-
-            // Use current stroke type for rendering style, or fallback to 'natural'
-            // Use the specific stroke type if it exists, otherwise use current global
-            const s = stroke as any;
-            advancedRenderer.renderStroke(stroke, s.strokeType || State.currentStrokeType);
-        });
-    }
+    ectx.save();
+    ectx.translate((shiftX - baseMinX * fitScale) * renderScale, (shiftY - baseMinY * fitScale) * renderScale);
+    ectx.scale(fitScale * renderScale, fitScale * renderScale);
+    data.forEach(stroke => paintStroke(ectx, stroke as Stroke));
+    ectx.restore();
 
     // 7. Draw Borders
     const borderWidthSlider = document.getElementById('borderWidthSlider') as HTMLInputElement;
@@ -833,34 +634,12 @@ export function getExportSvg(): string {
         svg += `<g>`;
     }
 
-    // Draw paths...
-    if (data.length > 0) {
-        // Create a dummy renderer instance just to access the path generation logic
-        // We cast {} as Context because getSVGPath doesn't use the context
-        const renderer = new AdvancedStrokeRenderer({} as CanvasRenderingContext2D, 1);
-
-        data.forEach((stroke) => {
-            if (!stroke || !stroke.points || stroke.points.length < 2) return;
-            const strokeColor = (stroke as any).penColor || (stroke as any).color || "#000";
-            const points = stroke.points.map((p: any) => ({
-                x: ((p.x - baseMinX) * fitScale + shiftX) * renderScale,
-                y: ((p.y - baseMinY) * fitScale + shiftY) * renderScale,
-                pressure: p.pressure, // Preserve pressure if needed, though SVG path is uniform width usually
-                time: p.time
-            }));
-
-            // Use AdvancedStrokeRenderer to generate smooth cubic Bezier path
-            const d = renderer.getSVGPath(points);
-
-            if (d) {
-                const sw = (stroke.maxWidth || 2.5) * fitScale * renderScale;
-                // Note: SVG path with uniform stroke width doesn't capture variable width (pressure) perfectly
-                // unless we render it as a filled shape (like the canvas renderer does).
-                // For now, we improve the curve quality.
-                svg += `<path d="${d}" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`;
-            }
-        });
-    }
+    const placement = {
+        scale: fitScale * renderScale,
+        x: (shiftX - baseMinX * fitScale) * renderScale,
+        y: (shiftY - baseMinY * fitScale) * renderScale
+    };
+    data.forEach(stroke => { svg += strokeToSvg(stroke as Stroke, placement); });
 
     svg += `</g>`;
 
@@ -1515,10 +1294,9 @@ export function scaleSelection(factor: number, save = true, baseData: any = null
             const srcPoints = sourceData[idx].points;
 
             const newPoints = srcPoints.map((p: any) => ({
+                ...p,
                 x: cx + (p.x - cx) * factor,
-                y: cy + (p.y - cy) * factor,
-                pressure: p.pressure,
-                color: p.color
+                y: cy + (p.y - cy) * factor
             }));
 
             data[idx].points = newPoints;

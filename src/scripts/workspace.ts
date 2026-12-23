@@ -28,17 +28,6 @@ export function updateWorkspaceTransform() {
 
     // Update global reference
     (window as any).workspaceScale = s;
-    updateSignaturePadOptions();
-}
-
-export function updateSignaturePadOptions() {
-    if (!signaturePad) return;
-    // Balanced adjustment for ultra-smooth curves
-    // We delegate logic to ensure consistency, but if we have circular dependency issues, 
-    // we'll manually set the most safe defaults here.
-    // The actual tool styles are re-applied by the UI interactions.
-    signaturePad.throttle = 8;     // Small buffer to smooth out high-frequency sensor noise
-    signaturePad.minDistance = 1.0; // Minimal filter to prevent micro-jitter while keeping detail
 }
 
 export function syncSizeValues() {
