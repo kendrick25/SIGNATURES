@@ -9,6 +9,9 @@ export const ControlsHTML = `
         <button type="button" class="header-tool-btn" id="centerCanvasBtn" title="Centrar lienzo" aria-label="Centrar lienzo" data-i18n-title="recenter">
             <i data-lucide="focus"></i>
         </button>
+        <button type="button" class="header-tool-btn" id="autoAdjustBtn" title="Ajustar automáticamente" aria-label="Ajustar automáticamente" data-i18n-title="autoAdjust">
+            <i data-lucide="maximize"></i>
+        </button>
         <div class="header-sub-spacing"></div>
         <div class="tool-group" id="historyTools"></div>
         <button type="button" class="btn-primary" id="exportMainBtn">

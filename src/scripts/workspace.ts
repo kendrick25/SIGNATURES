@@ -1,6 +1,7 @@
 import { container, workspace, workspacePan, workspaceScale, ratio, signaturePad, canvas, sctx, ctx, selectionCanvas, selectedStrokeIndices, CANVAS_MARGIN, setWorkspaceScale } from '@/scripts/state';
-import { drawSelectionHighlights, updateHintVisibility, safeFromData } from '@/scripts/canvas';
+import { drawSelectionHighlights, updateHintVisibility, safeFromData, saveState } from '@/scripts/canvas';
 import { updateSelectedBounds } from '@/scripts/ui_updates';
+import { syncCanvasPresets } from '@/scripts/data';
 
 
 
@@ -13,6 +14,7 @@ export function updateWorkspaceTransform() {
     const s = parseFloat(workspaceScale.toFixed(4));
 
     container.style.transform = `translate(${px}px, ${py}px) scale(${s})`;
+    if (selectedStrokeIndices.length > 0) updateSelectedBounds(); // The handles keep their size on screen
 
     // EXCALIDRAW STYLE: Sync the viewport background grid to the workspace pan/zoom
     const mainLayout = document.querySelector('.app-main-layout') as HTMLElement;
@@ -36,14 +38,40 @@ export function syncSizeValues() {
     const wSlider = document.getElementById('widthSlider') as HTMLInputElement;
     const hSlider = document.getElementById('heightSlider') as HTMLInputElement;
 
-    if (wVal) wVal.value = container.offsetWidth.toString();
-    if (hVal) hVal.value = container.offsetHeight.toString();
-    if (wSlider) wSlider.value = container.offsetWidth.toString();
-    if (hSlider) hSlider.value = container.offsetHeight.toString();
+    // The layout size is 0 while the converter page is open
+    const width = parseFloat(container.style.width) || container.offsetWidth;
+    const height = parseFloat(container.style.height) || container.offsetHeight;
+    if (wVal) wVal.value = width.toString();
+    if (hVal) hVal.value = height.toString();
+    if (wSlider) wSlider.value = width.toString();
+    if (hSlider) hSlider.value = height.toString();
+    syncCanvasPresets();
+}
+
+/** Makes clear() cover the whole canvas, margin included, and the selection layer. */
+function patchClear() {
+    const pad = signaturePad as any;
+    if (pad.isClearPatched) return;
+    pad.isClearPatched = true;
+
+    const originalClear = signaturePad.clear.bind(signaturePad);
+    signaturePad.clear = () => {
+        originalClear();
+        // SignaturePad clears through the current transform, which leaves the margin out
+        [ctx, sctx].forEach(context => {
+            if (!context) return;
+            context.save();
+            context.setTransform(1, 0, 0, 1, 0, 0);
+            context.clearRect(0, 0, context.canvas.width, context.canvas.height);
+            context.restore();
+        });
+    };
 }
 
 export function resizeCanvas() {
     if (!signaturePad || !canvas || !ctx || !container) return;
+    patchClear();
+    if (container.clientWidth === 0) return; // Hidden behind the converter page
 
     // Store data to restore after resize
     const data = signaturePad.toData();
@@ -97,36 +125,6 @@ export function resizeCanvas() {
             sctx.imageSmoothingQuality = 'high';
         }
 
-        // Patch clear to work with huge canvas and transforms
-        const originalClear = signaturePad.clear.bind(signaturePad);
-        signaturePad.clear = function () {
-            // First do the original clear to reset internal library state
-            originalClear();
-
-            // Then manually clear the physical canvas areas using identity transforms
-            // because SignaturePad's clear() respects current context transformations
-            // which might not cover the whole 2000px margin area.
-            const pad = signaturePad as any;
-            const c = pad.canvas || pad._canvas;
-            if (c) {
-                const context = c.getContext('2d');
-                if (context) {
-                    context.save();
-                    context.setTransform(1, 0, 0, 1, 0, 0);
-                    context.clearRect(0, 0, c.width, c.height);
-                    context.restore();
-                }
-            }
-
-            // Sync selection canvas too
-            if (sctx && selectionCanvas) {
-                sctx.save();
-                sctx.setTransform(1, 0, 0, 1, 0, 0);
-                sctx.clearRect(0, 0, selectionCanvas.width, selectionCanvas.height);
-                sctx.restore();
-            }
-        };
-
         signaturePad.clear();
         if (data.length > 0) {
             safeFromData(data);
@@ -136,6 +134,9 @@ export function resizeCanvas() {
     }
 }
 
+const MAX_AUTO_ADJUST_SCALE = 10;
+
+/** Scales and centres the selection, or the whole drawing, to fill the sheet. */
 export function autoAdjustCanvas() {
     const data = signaturePad.toData();
     if (data.length === 0) {
@@ -167,17 +168,20 @@ export function autoAdjustCanvas() {
     const availableW = Math.max(100, container.offsetWidth - padding);
     const availableH = Math.max(100, container.offsetHeight - padding);
 
-    // Calculate scale to FIT
-    const scaleX = availableW / currentW;
-    const scaleY = availableH / currentH;
-    // scale variable removed
-    const finalScale = Math.min(scaleX, scaleY);
+    // A dot or a straight line has no size on one axis: that axis sets no limit
+    const finalScale = Math.min(
+        currentW > 0 ? availableW / currentW : Infinity,
+        currentH > 0 ? availableH / currentH : Infinity,
+        currentW > 0 || currentH > 0 ? MAX_AUTO_ADJUST_SCALE : 1
+    );
 
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
 
     const targetCx = container.offsetWidth / 2;
     const targetCy = container.offsetHeight / 2;
+
+    saveState();
 
     // Apply transform: Scale around center, then Translate to center
     // We modify points directly
