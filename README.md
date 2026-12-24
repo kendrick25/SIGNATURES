@@ -27,7 +27,7 @@ Aplicación web moderna y profesional para crear, editar y exportar firmas digit
 
 ### Importación de Imágenes
 *   **Mantener Original**: Coloca la imagen en la hoja; se mueve, gira, escala y exporta como un trazo más.
-*   **Convertir en Vectores**: Convierte firmas, logotipos y letras en formas vectoriales, con la mayor fidelidad y sin ajustes. Permite quitar los colores detectados que no se quieran ([detalle](ADVANCED_RENDERING.md)).
+*   **Convertir en Vectores**: Convierte firmas, logotipos y letras en formas vectoriales, con la mayor fidelidad y sin ajustes. Permite usar el color original o el del panel, y quitar los colores detectados que no se quieran ([detalle](ADVANCED_RENDERING.md)).
 
 ### Exportación Profesional
 *   **PNG Transparente**: Ideal para insertar en documentos.

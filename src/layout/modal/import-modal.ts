@@ -26,6 +26,17 @@ const form = `
     ${rangeField({ id: 'importSizeSlider', valueId: 'importSizeVal', label: 'Tamaño en la hoja', i18nKey: 'importSize', min: 5, max: 100, step: 1, value: 80, display: '80%' })}
 
     <div class="import-vector-fields hidden" id="importVectorFields">
+        <div class="panel-input-group">
+            <span class="panel-input-label" id="importInkLabel" data-i18n="importInk">Color de las formas</span>
+            <div class="export-action-selector" role="group" aria-labelledby="importInkLabel">
+                <button type="button" class="preset-btn active" data-import-ink="original" data-i18n="importInkOriginal" aria-pressed="true">Original</button>
+                <button type="button" class="preset-btn import-panel-ink" data-import-ink="panel" aria-pressed="false">
+                    <span class="import-panel-swatch" id="importPanelSwatch"></span>
+                    <span data-i18n="importInkPanel">Del panel</span>
+                </button>
+            </div>
+            <p class="field-hint import-ink-warning" id="importInkWarning" role="status"></p>
+        </div>
         <div class="panel-input-group hidden" id="importColorFields">
             <span class="panel-input-label" id="importColorsLabel" data-i18n="importColors">Colores detectados</span>
             <div class="import-colors" id="importColors" role="group" aria-labelledby="importColorsLabel"></div>
