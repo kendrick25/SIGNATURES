@@ -16,10 +16,10 @@ export const IMPORT_LIMITS = {
     maxSide: 3840
 } as const;
 
-/** Side of the copy that is traced. Small images are enlarged so that thin lines have a clear centre. */
-const TRACE_SIDE = 1200;
-const MAX_TRACE_ENLARGE = 3;
-const SVG_SIDE = 1000;
+/** Side of the copy that is traced. Small images are enlarged so that small lettering keeps its shape. */
+const TRACE_SIDE = 2000;
+const MAX_TRACE_ENLARGE = 4;
+const SVG_SIDE = 2000;
 const JPEG_QUALITY = 0.95;
 const DEFAULT_SIZE = 80;
 const PREVIEW_DELAY_MS = 120;
@@ -40,6 +40,8 @@ interface Source {
     format: string;
     /** Copy at the size used for tracing. Made the first time it is needed. */
     pixels?: ImageData;
+    /** How much larger that copy is. */
+    enlargement?: number;
 }
 
 let status: Status = 'empty';
@@ -230,6 +232,7 @@ function requestTrace() {
         const { element, width, height } = source.picture;
         const factor = Math.min(MAX_TRACE_ENLARGE, TRACE_SIDE / Math.max(width, height));
         const canvas = drawToCanvas(element, width * factor, height * factor);
+        source.enlargement = factor;
         source.pixels = getCanvasContext(canvas).getImageData(0, 0, canvas.width, canvas.height);
     }
 
@@ -249,7 +252,11 @@ function requestTrace() {
     const request: TraceRequest = {
         id: traceRun,
         image: source.pixels,
-        options: { sensitivity: sliderValue('importSensitivitySlider'), cleanup: sliderValue('importCleanupSlider') }
+        options: {
+            sensitivity: sliderValue('importSensitivitySlider'),
+            cleanup: sliderValue('importCleanupSlider'),
+            enlargement: source.enlargement ?? 1
+        }
     };
     tracer.postMessage(request);
 }

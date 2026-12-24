@@ -152,19 +152,25 @@
 // ---------- Selection ----------
 .selected-bounds {
     position: absolute;
-    border: 1px dashed var(--accent-text);
-    pointer-events: none;
+    outline: calc(1px / var(--view-zoom, 1)) solid var(--accent-text);
+    pointer-events: auto;
     display: none;
     z-index: var(--z-canvas-ui);
+
+    &.is-narrow :is(.handle-t, .handle-b),
+    &.is-short :is(.handle-l, .handle-r) {
+        display: none;
+    }
 }
 
 .resize-handle {
     position: absolute;
-    width: 12px;
-    height: 12px;
-    border: 2px solid var(--accent);
-    border-radius: 3px;
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid var(--accent);
+    border-radius: 2px;
     background: #ffffff;
+    transform: translate(-50%, -50%) scale(calc(1 / var(--view-zoom, 1)));
     pointer-events: auto;
     z-index: 101;
 
@@ -180,29 +186,20 @@
     }
 }
 
-.handle-r {
-    top: 50%;
-    left: 100%;
-    cursor: ew-resize;
-}
-
-.handle-b {
-    top: 100%;
-    left: 50%;
-    cursor: ns-resize;
-}
-
-.handle-br {
-    top: 100%;
-    left: 100%;
-    cursor: nwse-resize;
-}
+.handle-t { top: 0; left: 50%; }
+.handle-r { top: 50%; left: 100%; }
+.handle-b { top: 100%; left: 50%; }
+.handle-l { top: 50%; left: 0; }
+.handle-tl { top: 0; left: 0; }
+.handle-tr { top: 0; left: 100%; }
+.handle-br { top: 100%; left: 100%; }
+.handle-bl { top: 100%; left: 0; }
 
 .handle-rotate {
-    top: -30px;
+    top: calc(-34px / var(--view-zoom, 1));
     left: 50%;
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
     background: var(--accent);
     cursor: grab;
@@ -210,10 +207,10 @@
     &::after {
         content: '';
         position: absolute;
-        top: 14px;
+        top: 100%;
         left: 50%;
-        width: 1.5px;
-        height: 16px;
+        width: 1px;
+        height: 22px;
         background: var(--accent);
         transform: translateX(-50%);
         pointer-events: none;
