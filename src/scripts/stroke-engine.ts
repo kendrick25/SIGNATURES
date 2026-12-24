@@ -102,6 +102,8 @@ const CORNER_PULL = 0.2;
 const FIT_TOLERANCE = 0.02;
 /** A piece that keeps turning tighter than the nib folds over itself, so it is cut this often. */
 const MAX_TIGHT_TURN = Math.PI / 3;
+/** An edge may cut a corner inside the nib's own circle, not further. */
+const FOLD_SLACK = 1.05;
 /** Handle length that makes a cubic follow a quarter of a circle. */
 const QUARTER_ARC = 0.5523;
 
@@ -407,7 +409,7 @@ export function buildStrokeShape(stroke: Stroke, { fitted = true } = {}): Contou
     const tolerance = fitted ? spacing * FIT_TOLERANCE : 0;
 
     const cuts = [0, ...findTightTurns(points, halfWidths, spacing), points.length - 1];
-    return cuts.slice(1).map((end, i) =>
+    return cuts.slice(1).flatMap((end, i) =>
         outline(points.slice(cuts[i], end + 1), halfWidths.slice(cuts[i], end + 1), tolerance)
     );
 }
@@ -462,14 +464,24 @@ function findTightTurns(points: Vec[], halfWidths: number[], spacing: number): n
     return cuts;
 }
 
-function outline(points: Vec[], halfWidths: number[], tolerance: number): Contour {
+/** One contour, or several when the path folds back so much that a single edge would leave the ink. */
+function outline(points: Vec[], halfWidths: number[], tolerance: number): Contour[] {
     const last = points.length - 1;
     const tangents = points.map((_, i) => normalize(subtract(points[Math.min(last, i + 1)], points[Math.max(0, i - 1)])));
     const normals = tangents.map(t => ({ x: -t.y, y: t.x }));
-    const left = offsetSide(points, normals, tangents, halfWidths, 1);
-    const right = offsetSide(points, normals, tangents, halfWidths, -1).reverse();
+    const leftSide = offsetSide(points, normals, tangents, halfWidths, 1);
+    const rightSide = offsetSide(points, normals, tangents, halfWidths, -1);
 
-    return {
+    const fold = findFold(points, halfWidths, leftSide) ?? findFold(points, halfWidths, rightSide);
+    if (fold !== undefined) {
+        return [
+            ...outline(points.slice(0, fold + 1), halfWidths.slice(0, fold + 1), tolerance),
+            ...outline(points.slice(fold), halfWidths.slice(fold), tolerance)
+        ];
+    }
+
+    const left = leftSide.map(e => e.at), right = rightSide.map(e => e.at).reverse();
+    return [{
         start: left[0],
         segments: [
             ...trace(left, tolerance),
@@ -477,20 +489,47 @@ function outline(points: Vec[], halfWidths: number[], tolerance: number): Contou
             ...trace(right, tolerance),
             ...halfCircle(points[0], scale(normals[0], -1), scale(tangents[0], -1), halfWidths[0])
         ]
-    };
+    }];
+}
+
+interface EdgePoint {
+    /** Point of the path this one was offset from. */
+    index: number;
+    at: Vec;
+}
+
+/** Where to cut a path whose edge, after dropping points, takes a shortcut outside the ink. */
+function findFold(points: Vec[], halfWidths: number[], edge: EdgePoint[]): number | undefined {
+    for (let i = 1; i < edge.length; i++) {
+        const from = edge[i - 1], to = edge[i];
+        if (to.index - from.index < 2) continue;
+        const covers = (share: number) => {
+            const p = add(from.at, scale(subtract(to.at, from.at), share));
+            for (let j = from.index; j <= to.index; j++) {
+                if (distance(p, points[j]) <= halfWidths[j] * FOLD_SLACK) return true;
+            }
+            return false;
+        };
+        const skipped = arcLengths(points.slice(from.index, to.index + 1)).pop() ?? 0;
+        const nib = 2 * Math.max(halfWidths[from.index], halfWidths[to.index]);
+        // A longer shortcut may stay in the ink and still cross to the other side, which thins the stroke
+        if (skipped > nib || ![0.25, 0.5, 0.75].every(covers)) return (from.index + to.index) >> 1;
+    }
+    return undefined;
 }
 
 /** One edge of the stroke. Drops the points that run backwards inside a tight turn. */
-function offsetSide(points: Vec[], normals: Vec[], tangents: Vec[], halfWidths: number[], side: 1 | -1): Vec[] {
-    const at = (i: number) => add(points[i], scale(normals[i], side * halfWidths[i]));
+function offsetSide(points: Vec[], normals: Vec[], tangents: Vec[], halfWidths: number[], side: 1 | -1): EdgePoint[] {
+    const offset = (index: number): EdgePoint =>
+        ({ index, at: add(points[index], scale(normals[index], side * halfWidths[index])) });
     const last = points.length - 1;
-    const edge = [at(0)];
+    const edge = [offset(0)];
     for (let i = 1; i < last; i++) {
-        const next = at(i);
-        if (dot(subtract(next, edge[edge.length - 1]), tangents[i]) > 0) edge.push(next);
+        const next = offset(i);
+        if (dot(subtract(next.at, edge[edge.length - 1].at), tangents[i]) > 0) edge.push(next);
     }
-    const end = at(last);
-    while (edge.length > 1 && dot(subtract(end, edge[edge.length - 1]), tangents[last]) <= 0) edge.pop();
+    const end = offset(last);
+    while (edge.length > 1 && dot(subtract(end.at, edge[edge.length - 1].at), tangents[last]) <= 0) edge.pop();
     edge.push(end);
     return edge;
 }
