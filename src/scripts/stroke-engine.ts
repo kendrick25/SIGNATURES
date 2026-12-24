@@ -40,6 +40,8 @@ interface RefineOptions {
     strokeType: string;
     /** 0 keeps the raw path, 1 is the smoothest. */
     smoothing: number;
+    /** 0 keeps every wobble of the hand, 1 removes the widest ones. */
+    steadiness: number;
     /** Sheet zoom. The hand moves in screen pixels, so tremor and speed are measured in them. */
     zoom: number;
     /** The samples come from a pen that reports pressure. */
@@ -68,6 +70,20 @@ const MAX_SMOOTHING_RADIUS = 10;
 /** Milliseconds of movement averaged at full smoothing. Fast strokes have few, widely spaced samples. */
 const MAX_SMOOTHING_TIME = 25;
 const MAX_RADIUS_GROWTH = 2.5;
+/** Wobble this wide counts as tremor at full steadiness. Anything wider is part of the drawing. */
+const MAX_TREMOR = 2.5;
+/** The hand trembles in time, so its waves are as long as the pointer is fast. */
+const TREMOR_TIME = 60;
+const MIN_TREMOR_RADIUS = 14;
+const MAX_TREMOR_RADIUS = 45;
+/** Radii tried against tremor, as shares of the longest one. */
+const TREMOR_STEPS = [0.4, 0.63, 1];
+const MAX_RADIUS_SLOPE = 0.5;
+const MAX_BEND_SHARE = 0.08;
+/** Samples on each side that tell how much the path bends. */
+const BEND_SPAN = 4;
+/** Samples per smoothing radius. More only cost time. */
+const RADIUS_SAMPLES = 5;
 const SPEED_WINDOW = 6;
 const SPEED_RADIUS = 12;
 const CORNER_REACH = 6;
@@ -78,7 +94,7 @@ const CORNER_ANGLE = Math.PI * 0.42;
 /** How far smoothing must pull a corner, in smoothing radii, to tell it from a tight loop with tremor. */
 const CORNER_PULL = 0.2;
 /** Distance between fitted curve and samples, as a share of the sample spacing. */
-const FIT_TOLERANCE = 0.05;
+const FIT_TOLERANCE = 0.02;
 /** A piece that keeps turning tighter than the nib folds over itself, so it is cut this often. */
 const MAX_TIGHT_TURN = Math.PI / 3;
 /** Handle length that makes a cubic follow a quarter of a circle. */
@@ -101,7 +117,15 @@ export function refineStroke(raw: StrokePoint[], options: RefineOptions): Stroke
     const radii = speeds.map(speed =>
         Math.min(slowRadius * MAX_RADIUS_GROWTH, Math.max(slowRadius, speed * strength * MAX_SMOOTHING_TIME)) * unit
     );
-    const smoothed = strength > 0 ? smoothPath(samples, lengths, radii, CORNER_REACH * unit) : samples;
+    const reaches = speeds.map(speed =>
+        Math.min(MAX_TREMOR_RADIUS, Math.max(MIN_TREMOR_RADIUS, speed * TREMOR_TIME)) * unit
+    );
+    const smoothed = smoothPath(samples, lengths, {
+        radii, reaches,
+        tremor: options.steadiness * MAX_TREMOR * unit,
+        bendShare: options.steadiness ** 2 * MAX_BEND_SHARE,
+        cornerReach: CORNER_REACH * unit
+    });
     const weights = inkWeights(samples, speeds, options.hasPressure);
 
     return smoothed.map((p, i) => ({
@@ -172,29 +196,94 @@ function arcLengths(points: Vec[]): number[] {
     return lengths;
 }
 
+interface SmoothingPlan {
+    /** Smoothing radius at each point. 0 leaves the path as it is. */
+    radii: number[];
+    /** Longest radius that may be used against tremor at each point. */
+    reaches: number[];
+    /** How far a point may move to undo tremor. */
+    tremor: number;
+    /** The same limit as a share of the bend's radius: tight bends are more likely drawn than trembled. */
+    bendShare: number;
+    cornerReach: number;
+}
+
 /** Smooths each stretch between corners on its own, so sharp turns stay sharp. */
-function smoothPath(points: Vec[], lengths: number[], radii: number[], cornerReach: number): Vec[] {
+function smoothPath(points: Vec[], lengths: number[], plan: SmoothingPlan): Vec[] {
+    const { radii, tremor, cornerReach } = plan;
     const result: Vec[] = points.map(p => ({ x: p.x, y: p.y }));
+    if (radii[0] === 0 && tremor === 0) return result;
+
     const last = points.length - 1;
-    smoothStretch(points, lengths, 0, last, radii, result);
+    // Corners are told from curves with some smoothing, even when none was asked for
+    const probe = radii.map(radius => Math.max(radius, cornerReach));
+    smoothStretch(points, lengths, 0, last, probe, result);
     const corners = findCorners(points, lengths, cornerReach)
-        .filter(i => distance(points[i], result[i]) > radii[i] * CORNER_PULL);
-    if (corners.length === 0) return result;
+        .filter(i => distance(points[i], result[i]) > probe[i] * CORNER_PULL);
 
     const cuts = [0, ...corners, last];
     for (let i = 0; i < cuts.length - 1; i++) {
-        smoothStretch(points, lengths, cuts[i], cuts[i + 1], radii, result);
+        const steady = tremor > 0 ? steadyRadii(points, lengths, cuts[i], cuts[i + 1], plan) : radii;
+        smoothStretch(points, lengths, cuts[i], cuts[i + 1], steady, result);
     }
     return result;
+}
+
+/**
+ * Widens the smoothing wherever that only moves the path by the size of a tremor. On a straight
+ * or wide curve that is a long way. A small loop would change by more, so it keeps its radius.
+ */
+function steadyRadii(points: Vec[], lengths: number[], first: number, last: number, plan: SmoothingPlan): number[] {
+    const { radii, reaches, tremor, bendShare } = plan;
+    const steady = radii.slice();
+    if (last - first < 3) return steady;
+
+    const base: Vec[] = points.slice();
+    smoothStretch(points, lengths, first, last, radii, base);
+    const limits = bendRadii(base, lengths).map(bend => Math.min(tremor, bend * bendShare));
+    const settled = points.map(() => false);
+    const wider: Vec[] = points.slice();
+
+    for (const share of TREMOR_STEPS) {
+        const attempt = radii.map((radius, i) => Math.max(radius, reaches[i] * share));
+        smoothStretch(points, lengths, first, last, attempt, wider);
+        const isDrawing = wider.map((p, i) => distance(p, base[i]) > limits[i]);
+        for (let i = first; i <= last; i++) {
+            for (let j = i; !settled[i] && j >= first && lengths[i] - lengths[j] <= attempt[i]; j--) settled[i] = isDrawing[j];
+            for (let j = i; !settled[i] && j <= last && lengths[j] - lengths[i] <= attempt[i]; j++) settled[i] = isDrawing[j];
+            if (!settled[i]) steady[i] = attempt[i];
+        }
+    }
+
+    // A sudden change of radius would leave a kink
+    for (let i = first + 1; i <= last; i++) {
+        steady[i] = Math.min(steady[i], steady[i - 1] + (lengths[i] - lengths[i - 1]) * MAX_RADIUS_SLOPE);
+    }
+    for (let i = last - 1; i >= first; i--) {
+        steady[i] = Math.min(steady[i], steady[i + 1] + (lengths[i + 1] - lengths[i]) * MAX_RADIUS_SLOPE);
+    }
+    return steady;
+}
+
+/** Radius of the circle that follows the path at each point. */
+function bendRadii(points: Vec[], lengths: number[]): number[] {
+    const last = points.length - 1;
+    return points.map((_, i) => {
+        const from = Math.max(0, i - BEND_SPAN), to = Math.min(last, i + BEND_SPAN);
+        const turn = turnBetween(points[from], points[i], points[to]);
+        return (lengths[to] - lengths[from]) / 2 / Math.max(turn, 1e-6);
+    });
+}
+
+function turnBetween(before: Vec, at: Vec, after: Vec): number {
+    const a = subtract(at, before), b = subtract(after, at);
+    return Math.abs(Math.atan2(a.x * b.y - a.y * b.x, dot(a, b)));
 }
 
 /** A corner keeps its angle when looked at closely. A curve does not. */
 function findCorners(points: Vec[], lengths: number[], reach: number): number[] {
     const span = Math.max(2, Math.round(reach / (lengths[lengths.length - 1] / (points.length - 1))));
-    const turn = (i: number, k: number) => {
-        const a = subtract(points[i], points[i - k]), b = subtract(points[i + k], points[i]);
-        return Math.abs(Math.atan2(a.x * b.y - a.y * b.x, dot(a, b)));
-    };
+    const turn = (i: number, k: number) => turnBetween(points[i - k], points[i], points[i + k]);
 
     const corners: number[] = [];
     let best = -1, bestTurn = 0;
@@ -218,15 +307,21 @@ function findCorners(points: Vec[], lengths: number[], reach: number): number[] 
 /** Gaussian-weighted quadratic regression: removes tremor without shrinking loops. */
 function smoothStretch(points: Vec[], lengths: number[], first: number, last: number, radii: number[], out: Vec[]) {
     if (last - first < 3) return;
+    const spacing = (lengths[last] - lengths[first]) / (last - first);
 
     for (let i = first; i <= last; i++) {
         const radius = radii[i];
+        if (radius === 0) {
+            out[i] = { x: points[i].x, y: points[i].y };
+            continue;
+        }
+        const step = Math.max(1, Math.floor(radius / spacing / RADIUS_SAMPLES));
         let from = i;
-        while (from > first && lengths[i] - lengths[from - 1] <= radius * 3) from--;
+        while (from - step >= first && lengths[i] - lengths[from - step] <= radius * 3) from -= step;
         let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
         let x0 = 0, x1 = 0, x2 = 0, y0 = 0, y1 = 0, y2 = 0;
 
-        for (let j = from; j <= last; j++) {
+        for (let j = from; j <= last; j += step) {
             const u = (lengths[j] - lengths[i]) / radius;
             if (u > 3) break;
             const w = Math.exp(-0.5 * u * u);

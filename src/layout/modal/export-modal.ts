@@ -47,9 +47,9 @@ export const ExportModalHTML = `
                     <div class="panel-input-group" id="modalDpiGroup">
                         <label class="panel-input-label" for="modalDpiVal" data-i18n="dpi">Resolución</label>
                         <div class="dpi-presets">
-                            <button type="button" class="preset-btn active" id="modalDpiDefault" data-i18n="dpiOriginal">Original</button>
+                            <button type="button" class="preset-btn" id="modalDpiDefault" data-i18n="dpiOriginal">Original</button>
                             <button type="button" class="preset-btn" data-dpi="HD">HD</button>
-                            <button type="button" class="preset-btn" data-dpi="FHD">FHD</button>
+                            <button type="button" class="preset-btn active" data-dpi="FHD">FHD</button>
                             <button type="button" class="preset-btn" data-dpi="4K">4K</button>
                             <button type="button" class="preset-btn" data-dpi="CUSTOM" id="modalDpiCustom">DPI</button>
                         </div>

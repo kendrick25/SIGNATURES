@@ -16,7 +16,7 @@ import {
     applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
     updateStrokePreview, copySelection, pasteSelection, deleteSelection,
     rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData,
-    updateUniform, updateSmoothing
+    updateUniform, updateSmoothing, updateSteadiness
 } from '@/scripts/canvas';
 import { runExport, triggerExport, updateExportPreview, updateModalContext } from '@/scripts/export';
 import { getSheetRadius } from '@/scripts/export-layout';
@@ -519,6 +519,10 @@ function attachControlListeners() {
 
     document.getElementById('uniformToggle')?.addEventListener('change', (e: any) => {
         updateUniform(e.target.checked);
+    });
+
+    document.getElementById('steadinessSlider')?.addEventListener('input', (e: any) => {
+        updateSteadiness(parseFloat(e.target.value));
     });
 
     document.getElementById('smoothingSlider')?.addEventListener('input', (e: any) => {
