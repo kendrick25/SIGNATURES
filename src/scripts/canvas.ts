@@ -1,7 +1,7 @@
 import {
     State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, setThickness, setLastColor,
     sctx, selectionCanvas, setStrokeType, ratio, setClipboardStrokes, canvas, container, colorLayer, CANVAS_MARGIN,
-    setUniform, setSmoothing, setColorQuality, ctx,
+    setUniform, setSmoothing, ctx,
     exportClipOutOfBounds,
     currentCanvasBorderStyle, currentCanvasBorderColor, borderOpacity
 } from '@/scripts/state';
@@ -210,13 +210,6 @@ export function updateSmoothing(val: number) {
     setSmoothing(val);
     const smoothingValEl = document.getElementById('smoothingVal');
     if (smoothingValEl) smoothingValEl.textContent = `${Math.round(val * 100)}%`;
-    updateStrokeStyles();
-}
-
-export function updateColorQuality(val: number) {
-    setColorQuality(val);
-    const qualityValEl = document.getElementById('colorQualityVal');
-    if (qualityValEl) qualityValEl.textContent = `${Math.round(val * 100)}%`;
     updateStrokeStyles();
 }
 

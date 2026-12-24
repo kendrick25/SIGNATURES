@@ -89,7 +89,6 @@ export let exportPreset = 'DEFAULT';
 
 export let isUniform = false;
 export let smoothing = 0.6; // Higher = smoother curves
-export let colorQuality = 1.0; // Higher = more vibrant/liquid feel
 
 export let favoriteColors: string[] = readFavorites();
 
@@ -137,7 +136,6 @@ export const State = {
     get exportPreset() { return exportPreset; },
     get isUniform() { return isUniform; },
     get smoothing() { return smoothing; },
-    get colorQuality() { return colorQuality; },
     get showGrid() { return showGrid; },
     get workspaceActive() { return workspaceActive; },
     get currentCanvasBorderStyle() { return currentCanvasBorderStyle; },
@@ -208,7 +206,6 @@ export const setWorkspaceActive = (val: boolean) => {
 
 export const setUniform = (val: boolean) => { isUniform = val; };
 export const setSmoothing = (val: number) => { smoothing = val; };
-export const setColorQuality = (val: number) => { colorQuality = val; };
 
 export const setFavoriteColors = (val: string[]) => {
     favoriteColors = val;
