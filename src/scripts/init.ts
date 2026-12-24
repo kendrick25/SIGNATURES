@@ -2,6 +2,7 @@ import SignaturePad from 'signature_pad';
 import { setDomRefs, setSignaturePad, lastBaseColor } from '@/scripts/state';
 import { renderUIComponents, updateGlobalReferences } from '@/scripts/data';
 import { syncSizeValues, resizeCanvas } from '@/scripts/workspace';
+import { installStrokeInput } from '@/scripts/stroke-input';
 
 export function initApp() {
     console.log("initApp: Starting...");
@@ -10,9 +11,10 @@ export function initApp() {
     const hint = document.getElementById('canvasHint') as HTMLElement;
     const workspace = document.getElementById('workspace') as HTMLElement;
     const selectionCanvas = document.getElementById('selectionCanvas') as HTMLCanvasElement;
-    const selectionBox = document.getElementById('selectionBox') as HTMLElement;
+    const selectionBox = document.getElementById('dragSelection') as HTMLElement;
     const selectionInfo = document.getElementById('selectionInfo') as HTMLElement;
     const sidePanel = document.getElementById('sidePanel') as HTMLElement;
+    const colorLayer = document.getElementById('canvasColorLayer') as HTMLElement;
 
     if (!canvas || !containerRef) {
         throw new Error("Critical DOM elements missing: signatureCanvas or canvasContainer");
@@ -33,7 +35,8 @@ export function initApp() {
         selectionInfo,
         sidePanel,
         ctx,
-        sctx
+        sctx,
+        colorLayer
     });
 
     console.log("initApp: Rendering UI...");
@@ -51,13 +54,9 @@ export function initApp() {
 
     const pad = new SignaturePad(canvas, {
         backgroundColor: 'rgba(0,0,0,0)',
-        penColor: lastBaseColor,
-        minWidth: 0.8,
-        maxWidth: 3.8,
-        velocityFilterWeight: 0.5,
-        throttle: 8,
-        minDistance: 0.5
+        penColor: lastBaseColor
     });
+    installStrokeInput(pad);
 
     setSignaturePad(pad);
 

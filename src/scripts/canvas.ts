@@ -1,8 +1,49 @@
-import { State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, hint, setThickness, setLastColor, sctx, selectionCanvas, setStrokeType, ratio, setClipboardStrokes } from '@/scripts/state';
-import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelState } from '@/scripts/ui_updates';
-import { i18n } from '@/scripts/data';
+import {
+    State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, setThickness, setLastColor,
+    sctx, selectionCanvas, setStrokeType, ratio, setClipboardStrokes, canvas, container, colorLayer, CANVAS_MARGIN,
+    setUniform, setSmoothing, setColorQuality, ctx,
+    exportClipOutOfBounds,
+    currentCanvasBorderStyle, currentCanvasBorderColor, borderOpacity
+} from '@/scripts/state';
+import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
+import { translate } from '@/scripts/data';
+import { getExportLayout } from '@/scripts/export-layout';
+import { buildStrokeShape, fillShape, paintStroke, strokeToSvg, type Stroke } from '@/scripts/stroke-engine';
 
-export function saveState() {
+export function updateHintVisibility(forceHide = false) {
+    const hintEl = document.getElementById('canvasHint');
+    if (!hintEl || !signaturePad) return;
+
+    // Check both isEmpty() and data length for absolute certainty
+    const hasStrokes = !signaturePad.isEmpty() || signaturePad.toData().length > 0;
+
+    // Only show hint in draw mode and when truly empty
+    const shouldShow = !forceHide && State.currentMode === 'draw' && !hasStrokes;
+
+    if (shouldShow) {
+        hintEl.style.display = 'block';
+        hintEl.classList.remove('hidden');
+    } else {
+        hintEl.style.display = 'none';
+        hintEl.classList.add('hidden');
+    }
+}
+
+const HISTORY_GROUP_MS = 800;
+let lastGroup: string | undefined;
+let lastGroupTime = 0;
+
+/**
+ * Stores the current drawing in the history. Consecutive calls with the same `group`
+ * (a slider being dragged, a button held down) count as a single step.
+ */
+export function saveState(group?: string) {
+    const now = Date.now();
+    const isSameGesture = !!group && group === lastGroup && now - lastGroupTime < HISTORY_GROUP_MS;
+    lastGroup = group;
+    lastGroupTime = now;
+    if (isSameGesture) return;
+
     const data = JSON.parse(JSON.stringify(signaturePad.toData()));
     const selection = [...State.selectedStrokeIndices];
     history.push({ data, selection });
@@ -11,18 +52,23 @@ export function saveState() {
     updateHistoryButtons();
 }
 
+/** Drawing shows no selection, so restoring one there would let hidden strokes be edited. */
+function restoreSelection(selection: number[] = []) {
+    setSelectedIndices(State.currentMode === 'draw' ? [] : selection);
+}
+
 export function undo() {
+    lastGroup = undefined;
     if (history.length > 0) {
         const currentData = JSON.parse(JSON.stringify(signaturePad.toData()));
         const currentSelection = [...State.selectedStrokeIndices];
         redoStack.push({ data: currentData, selection: currentSelection });
 
         const lastState = history.pop()!;
-        signaturePad.fromData(lastState.data);
-        setSelectedIndices(lastState.selection || []);
+        safeFromData(lastState.data);
+        restoreSelection(lastState.selection);
 
-        if (lastState.data.length === 0) hint.classList.remove('hidden');
-        else hint.classList.add('hidden');
+        updateHintVisibility();
 
         updateSelectedBounds();
         drawSelectionHighlights();
@@ -30,26 +76,29 @@ export function undo() {
         updateTransformPanelState();
         updateHistoryButtons();
         updateStrokePreview();
+        updateSelectionInfo();
     }
 }
 
 export function redo() {
+    lastGroup = undefined;
     if (redoStack.length > 0) {
         const currentData = JSON.parse(JSON.stringify(signaturePad.toData()));
         const currentSelection = [...State.selectedStrokeIndices];
         history.push({ data: currentData, selection: currentSelection });
 
         const nextState = redoStack.pop()!;
-        signaturePad.fromData(nextState.data);
-        setSelectedIndices(nextState.selection || []);
+        safeFromData(nextState.data);
+        restoreSelection(nextState.selection);
 
-        hint.classList.add('hidden');
+        updateHintVisibility();
         updateSelectedBounds();
         drawSelectionHighlights();
         syncControlsWithSelection();
         updateTransformPanelState();
         updateHistoryButtons();
         updateStrokePreview();
+        updateSelectionInfo();
     }
 }
 
@@ -61,8 +110,9 @@ export function updateHistoryButtons() {
 }
 
 export function updateThickness(newVal: string | number) {
-    const val = typeof newVal === 'string' ? parseFloat(newVal) : newVal;
-    const finalVal = Math.max(1, Math.min(20, parseFloat(val.toFixed(1))));
+    const parsed = typeof newVal === 'string' ? parseFloat(newVal) : newVal;
+    const val = Number.isFinite(parsed) ? parsed : State.currentThickness;
+    const finalVal = Math.max(0.1, Math.min(20, parseFloat(val.toFixed(1))));
     setThickness(finalVal);
 
     const thicknessValEl = document.getElementById('thicknessVal') as HTMLInputElement;
@@ -72,15 +122,18 @@ export function updateThickness(newVal: string | number) {
 
     const data = signaturePad.toData();
     if (State.selectedStrokeIndices.length > 0) {
-        saveState();
+        saveState('thickness');
         State.selectedStrokeIndices.forEach(index => {
             if (data[index]) {
-                const widths = getThicknessRange(State.currentStrokeType, finalVal);
-                data[index].minWidth = widths.min;
-                data[index].maxWidth = widths.max;
+                // Use the individual stroke as context to keep its relative variety
+                const currentAvg = (data[index].maxWidth + data[index].minWidth) / 2;
+                const scale = finalVal / (currentAvg || 1);
+
+                data[index].minWidth *= scale;
+                data[index].maxWidth *= scale;
             }
         });
-        signaturePad.fromData(data);
+        safeFromData(data);
         drawSelectionHighlights();
     } else {
         updateStrokeStyles();
@@ -89,30 +142,82 @@ export function updateThickness(newVal: string | number) {
 }
 
 function getThicknessRange(type: string, baseThickness: number) {
-    switch (type) {
-        case 'marker': return { min: baseThickness, max: baseThickness };
-        case 'pen': return { min: baseThickness * 0.3, max: baseThickness * 2.5 };
-        case 'brush': return { min: baseThickness * 0.1, max: baseThickness * 4.0 };
-        case 'fine': return { min: baseThickness * 0.9, max: baseThickness * 1.1 };
-        case 'natural':
-        default: return { min: baseThickness * 0.6, max: baseThickness * 1.8 };
+    if (State.isUniform) {
+        return { min: baseThickness, max: baseThickness };
     }
+
+    // Calibrated ranges to maintain a perfect 1.0 average perceived weight
+    switch (type) {
+        case 'marker':
+            return { min: baseThickness * 0.9, max: baseThickness * 1.1 };
+        case 'pen':
+            return { min: baseThickness * 0.6, max: baseThickness * 1.4 };
+        case 'brush':
+            return { min: baseThickness * 0.2, max: baseThickness * 1.8 };
+        case 'fine':
+            return { min: baseThickness * 0.95, max: baseThickness * 1.05 };
+        case 'natural':
+        default:
+            return { min: baseThickness * 0.5, max: baseThickness * 1.5 };
+    }
+}
+
+export function safeFromData(data: any[]) {
+    if (!signaturePad) return;
+
+    const strokes = JSON.parse(JSON.stringify(data));
+    signaturePad.clear(); // This is the patched clear that also cleans sctx and physical canvas
+    strokes.forEach((stroke: Stroke) => paintStroke(ctx, stroke));
+
+    // Hand the strokes to signature_pad without letting it paint them with its own brush
+    const pad = signaturePad as any;
+    pad._data = strokes;
+    pad._isEmpty = strokes.length === 0;
 }
 
 export function updateStrokeStyles() {
     const widths = getThicknessRange(State.currentStrokeType, State.currentThickness);
     signaturePad.minWidth = widths.min;
     signaturePad.maxWidth = widths.max;
-
-    switch (State.currentStrokeType) {
-        case 'marker': signaturePad.velocityFilterWeight = 0; break;
-        case 'pen': signaturePad.velocityFilterWeight = 0; break;
-        case 'brush': signaturePad.velocityFilterWeight = 0; break;
-        case 'fine': signaturePad.velocityFilterWeight = 0; break;
-        case 'natural':
-        default: signaturePad.velocityFilterWeight = 0; break;
-    }
     updateStrokePreview();
+}
+
+export function updateUniform(checked: boolean) {
+    setUniform(checked);
+    if (State.selectedStrokeIndices.length > 0) {
+        saveState();
+        const data = signaturePad.toData();
+        State.selectedStrokeIndices.forEach(index => {
+            const s = data[index] as any;
+            if (s) {
+                const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
+                const widths = getThicknessRange(State.currentStrokeType, base);
+                s.minWidth = widths.min;
+                s.maxWidth = widths.max;
+                s.isUniform = checked;
+                // Preserve or update stroke type
+                if (!s.strokeType) s.strokeType = State.currentStrokeType;
+            }
+        });
+        safeFromData(data);
+        drawSelectionHighlights();
+    } else {
+        updateStrokeStyles();
+    }
+}
+
+export function updateSmoothing(val: number) {
+    setSmoothing(val);
+    const smoothingValEl = document.getElementById('smoothingVal');
+    if (smoothingValEl) smoothingValEl.textContent = `${Math.round(val * 100)}%`;
+    updateStrokeStyles();
+}
+
+export function updateColorQuality(val: number) {
+    setColorQuality(val);
+    const qualityValEl = document.getElementById('colorQualityVal');
+    if (qualityValEl) qualityValEl.textContent = `${Math.round(val * 100)}%`;
+    updateStrokeStyles();
 }
 
 export function applyStrokeType(type: string) {
@@ -121,13 +226,16 @@ export function applyStrokeType(type: string) {
         saveState();
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
-            if (data[index]) {
-                const widths = getThicknessRange(type, State.currentThickness);
-                data[index].minWidth = widths.min;
-                data[index].maxWidth = widths.max;
+            const s = data[index] as any;
+            if (s) {
+                const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
+                const widths = getThicknessRange(type, base);
+                s.minWidth = widths.min;
+                s.maxWidth = widths.max;
+                s.strokeType = type;
             }
         });
-        signaturePad.fromData(data);
+        safeFromData(data);
         drawSelectionHighlights();
     } else {
         updateStrokeStyles();
@@ -136,33 +244,69 @@ export function applyStrokeType(type: string) {
 }
 
 export function hexToRgba(hex: string, alpha: number) {
+    if (hex === 'transparent') return 'rgba(0, 0, 0, 0)';
     if (alpha >= 1) return hex;
     let r, g, b;
     if (hex.length === 4) {
         r = parseInt(hex[1] + hex[1], 16);
         g = parseInt(hex[2] + hex[2], 16);
         b = parseInt(hex[3] + hex[3], 16);
-    } else {
+    } else if (hex.length === 7) {
         r = parseInt(hex.slice(1, 3), 16);
         g = parseInt(hex.slice(3, 5), 16);
         b = parseInt(hex.slice(5, 7), 16);
+    } else {
+        // Fallback for non-hex colors if any
+        return hex;
     }
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-export function applyColor(colorHex: string) {
+function applyAlpha(color: string, alpha: number) {
+    if (!color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)') {
+        return 'rgba(0, 0, 0, 0)';
+    }
+    if (color.startsWith('rgba')) {
+        return color.replace(/[\d\.]+\)$/g, `${alpha})`);
+    } else if (color.startsWith('#')) {
+        return hexToRgba(color, alpha);
+    } else if (color.startsWith('rgb')) {
+        return color.replace('rgb', 'rgba').replace(')', `, ${alpha})`);
+    }
+    return color;
+}
+
+const DEFAULT_INK = { dark: '#ffffff', light: '#000000' };
+let inkChosen = false;
+export const markInkChosen = () => { inkChosen = true; };
+
+/** Keeps the starting ink visible on the sheet of each theme, until a colour is chosen. */
+export function syncDefaultInk() {
+    if (inkChosen) return;
+    const ink = document.body.classList.contains('light-mode') ? DEFAULT_INK.light : DEFAULT_INK.dark;
+    setLastColor(ink);
+    signaturePad.penColor = hexToRgba(ink, State.currentAlpha);
+    document.querySelectorAll<HTMLElement>('#colorPicker .color-dot').forEach(dot => {
+        dot.classList.toggle('active', dot.dataset.color?.toLowerCase() === ink);
+    });
+    updateStrokePreview();
+}
+
+export function applyColor(colorHex: string, historyGroup?: string) {
     if (!colorHex) return;
     setLastColor(colorHex);
     const finalColor = hexToRgba(colorHex, State.currentAlpha);
     signaturePad.penColor = finalColor;
 
     if (State.selectedStrokeIndices.length > 0) {
-        saveState();
+        saveState(historyGroup);
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
-            if (data[index]) data[index].penColor = finalColor;
+            if (data[index]) {
+                data[index].penColor = finalColor;
+            }
         });
-        signaturePad.fromData(data);
+        safeFromData(data);
     }
 
     updateSelectedBounds();
@@ -180,9 +324,9 @@ export function drawSelectionHighlights(customData: any = null) {
     const mode = State.currentMode;
     if (State.selectedStrokeIndices.length === 0 || (mode !== 'select' && mode !== 'transform')) return;
 
-    // Restore scale for drawing highlights
+    // Restore scale and offset for drawing highlights
     const effectiveScale = ratio;
-    sctx.setTransform(effectiveScale, 0, 0, effectiveScale, 0, 0);
+    sctx.setTransform(effectiveScale, 0, 0, effectiveScale, CANVAS_MARGIN * effectiveScale, CANVAS_MARGIN * effectiveScale);
 
     // Use customData if provided (for real-time transform preview)
     const data = customData || signaturePad.toData();
@@ -190,33 +334,49 @@ export function drawSelectionHighlights(customData: any = null) {
     sctx.lineJoin = 'round';
 
     const zoomScale = State.workspaceScale;
+    const haloColor = getComputedStyle(document.body).getPropertyValue('--accent-text');
 
     State.selectedStrokeIndices.forEach(idx => {
         const stroke = data[idx];
-        if (!stroke || stroke.points.length < 2) return;
+        if (!stroke || stroke.points.length === 0) return;
 
         sctx.beginPath();
-        sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
-        stroke.points.forEach((p: any, i: number) => {
-            if (i > 0) sctx.lineTo(p.x, p.y);
-        });
+        if (stroke.points.length === 1) {
+            // A zero-length line with round caps draws the halo of a dot
+            sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+            sctx.lineTo(stroke.points[0].x, stroke.points[0].y);
+        } else if (stroke.points.length > 2) {
+            sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+            for (let i = 1; i < stroke.points.length - 2; i++) {
+                const xc = (stroke.points[i].x + stroke.points[i + 1].x) / 2;
+                const yc = (stroke.points[i].y + stroke.points[i + 1].y) / 2;
+                sctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, xc, yc);
+            }
+            sctx.quadraticCurveTo(
+                stroke.points[stroke.points.length - 2].x,
+                stroke.points[stroke.points.length - 2].y,
+                stroke.points[stroke.points.length - 1].x,
+                stroke.points[stroke.points.length - 1].y
+            );
+        } else {
+            sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+            sctx.lineTo(stroke.points[1].x, stroke.points[1].y);
+        }
 
-        // 1. Outer Glow/Halo (Dynamic based on zoom to stay visible)
-        const haloWidth = ((stroke.maxWidth + stroke.minWidth) + (14 / zoomScale));
-        sctx.strokeStyle = 'rgba(99, 102, 241, 0.18)';
+        // Outer Glow/Halo
+        const haloWidth = stroke.maxWidth + (12 / zoomScale);
+        sctx.strokeStyle = haloColor;
+        sctx.globalAlpha = 0.45;
         sctx.lineWidth = haloWidth;
+        sctx.lineCap = 'round';
         sctx.stroke();
-
-        // 2. Selection border indicator (professional dash/solid feel)
-        sctx.strokeStyle = 'rgba(99, 102, 241, 0.6)';
-        sctx.lineWidth = 1.2 / zoomScale; // Stay thin regardless of zoom
-        sctx.stroke();
+        sctx.globalAlpha = 1;
     });
 }
 
 export function updateStrokePreview() {
     const previewCanvas = document.getElementById('strokePreviewCanvas') as HTMLCanvasElement;
-    if (!previewCanvas) return;
+    if (!previewCanvas || previewCanvas.offsetParent === null) return;
     const pctx = previewCanvas.getContext('2d');
     if (!pctx) return;
 
@@ -227,108 +387,190 @@ export function updateStrokePreview() {
     pctx.scale(ratio, ratio);
 
     pctx.clearRect(0, 0, w, h);
-    pctx.strokeStyle = hexToRgba(State.lastBaseColor, State.currentAlpha);
-    pctx.lineCap = 'round';
-    pctx.lineJoin = 'round';
-
-    const centerY = h / 2;
-    const startX = w * 0.15;
-    const endX = w * 0.85;
-
-    const range = getThicknessRange(State.currentStrokeType, State.currentThickness);
-    const minW = range.min;
-    const maxW = range.max;
-
-    const points = 40;
-    pctx.beginPath();
-    for (let i = 0; i <= points; i++) {
-        const t = i / points;
-        const x = startX + (endX - startX) * t;
-        const angle = t * Math.PI;
-        const swing = Math.sin(angle * 2) * (h * 0.2);
-        const y = centerY + swing;
-
-        const pressure = 0.3 + Math.sin(t * Math.PI) * 0.7;
-        const currentW = minW + (maxW - minW) * pressure;
-
-        if (i === 0) {
-            pctx.moveTo(x, y);
-        } else {
-            const prevT = (i - 1) / points;
-            const prevX = startX + (endX - startX) * prevT;
-            const prevSwing = Math.sin(prevT * Math.PI * 2) * (h * 0.2);
-            const prevY = centerY + prevSwing;
-
-            pctx.beginPath();
-            pctx.moveTo(prevX, prevY);
-            pctx.lineTo(x, y);
-            pctx.lineWidth = currentW;
-            pctx.stroke();
-        }
-    }
+    const color = hexToRgba(State.lastBaseColor, State.currentAlpha);
+    const { min, max } = getThicknessRange(State.currentStrokeType, State.currentThickness);
+    const steps = 60;
+    const points = Array.from({ length: steps + 1 }, (_, i) => {
+        const t = i / steps;
+        return {
+            x: w * (0.15 + 0.7 * t),
+            y: h * (0.5 + 0.2 * Math.sin(t * Math.PI * 2)),
+            time: 0,
+            pressure: 0.5,
+            // Thicker on the way down, as in handwriting
+            weight: 0.5 + 0.4 * Math.cos(t * Math.PI * 2)
+        };
+    });
+    const shape = buildStrokeShape({ points, minWidth: min, maxWidth: max, strokeType: State.currentStrokeType });
+    fillShape(pctx, shape, color);
 }
 
 // --- Export & Toast Logic from original canvas.js ---
 
-export function showToast(message: string, color = "#10b981") {
+export type ToastTone = 'success' | 'info' | 'warning' | 'error';
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function showToast(message: string, tone: ToastTone = 'success') {
     const toast = document.getElementById('toast');
     if (!toast) return;
     toast.textContent = message;
-    toast.style.background = color;
+    toast.dataset.tone = tone;
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 3000);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 3000);
 }
 
-export function downloadPng() {
-    if (signaturePad.isEmpty()) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
-        return;
+/** Renders the sheet. `maxSide` limits the output size, for previews. */
+export function getExportCanvas(maxSide?: number): HTMLCanvasElement {
+    if (!canvas || !container) return canvas || document.createElement('canvas');
+
+    const {
+        baseW, baseH, baseScale, renderScale, fitScale, shiftX, shiftY, baseMinX, baseMinY, radius,
+        width: pixelWidth, height: pixelHeight
+    } = getExportLayout(maxSide);
+    const data = signaturePad.toData();
+
+    // 4. Create & Prepare Canvas
+    const exportCanvas = document.createElement("canvas");
+    exportCanvas.width = pixelWidth;
+    exportCanvas.height = pixelHeight;
+    const ectx = exportCanvas.getContext("2d");
+    if (!ectx) return canvas;
+
+    ectx.imageSmoothingEnabled = true;
+    ectx.imageSmoothingQuality = 'high';
+
+    // 5. Background & Border (Strokes come after in temp pad)
+    const bgColor = colorLayer?.style.backgroundColor || 'transparent';
+    const isTransparent = !bgColor || bgColor === 'transparent' || bgColor.includes('rgba(0, 0, 0, 0)');
+
+    if (!isTransparent) {
+        ectx.fillStyle = bgColor;
+        fillRoundedRect(ectx, 0, 0, pixelWidth, pixelHeight, radius * renderScale);
     }
-    const dataURL = signaturePad.toDataURL("image/png");
-    const link = document.createElement("a");
-    link.download = `firma-${Date.now()}.png`;
-    link.href = dataURL;
-    link.click();
-    showToast(i18n[State.currentLang as keyof typeof i18n].toastPngDownloaded);
+
+    ectx.save();
+    if (exportClipOutOfBounds) {
+        ectx.beginPath();
+        ectx.roundRect(
+            shiftX * renderScale, shiftY * renderScale,
+            baseW * fitScale * renderScale, baseH * fitScale * renderScale,
+            (radius / baseScale) * fitScale * renderScale
+        );
+        ectx.clip();
+    }
+
+    // 6. Draw Strokes
+    ectx.save();
+    ectx.translate((shiftX - baseMinX * fitScale) * renderScale, (shiftY - baseMinY * fitScale) * renderScale);
+    ectx.scale(fitScale * renderScale, fitScale * renderScale);
+    data.forEach(stroke => paintStroke(ectx, stroke as Stroke));
+    ectx.restore();
+
+    // 7. Draw Borders
+    ectx.restore();
+    const borderWidthSlider = document.getElementById('borderWidthSlider') as HTMLInputElement;
+    const borderWidth = parseFloat(borderWidthSlider?.value || "0");
+    const bStyle = currentCanvasBorderStyle;
+    
+    if (borderWidth > 0 && bStyle !== 'none') {
+        const sw = borderWidth * baseScale * renderScale;
+        const inset = sw / 2;
+        ectx.lineWidth = sw;
+        ectx.strokeStyle = applyAlpha(currentCanvasBorderColor, borderOpacity);
+
+        const dashSlider = document.getElementById('borderDashSlider') as HTMLInputElement;
+        const dash = parseFloat(dashSlider?.value || '4') * baseScale * renderScale;
+        
+        if (bStyle === 'dashed') ectx.setLineDash([dash, dash]);
+        else if (bStyle === 'dotted') {
+            ectx.setLineDash([Math.max(1, sw/2), dash]);
+            ectx.lineCap = 'round';
+        }
+        const offset = State.borderOffset * baseScale * renderScale;
+        strokeRoundedRect(ectx, inset + offset, inset + offset, 
+            pixelWidth - sw - (offset * 2), pixelHeight - sw - (offset * 2), 
+            Math.max(0, radius * renderScale - inset - offset));
+    }
+
+    return exportCanvas;
 }
 
-export function downloadSvg() {
-    if (signaturePad.isEmpty()) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
-        return;
+export function getExportSvg(): string {
+    if (!signaturePad || !container) return "";
+
+    const {
+        baseW, baseH, baseScale, renderScale, fitScale, shiftX, shiftY, baseMinX, baseMinY, radius,
+        width: svgW, height: svgH
+    } = getExportLayout();
+    const data = signaturePad.toData();
+
+    // 4. SVG Generation
+    const computedStyle = colorLayer ? window.getComputedStyle(colorLayer) : window.getComputedStyle(container);
+    const bgColor = colorLayer?.style.backgroundColor || computedStyle.backgroundColor || "transparent";
+    const isTransparent = !bgColor || bgColor === 'transparent' || bgColor.includes('rgba(0, 0, 0, 0)');
+
+    const borderWidth = parseFloat((document.getElementById('borderWidthSlider') as HTMLInputElement)?.value || '0');
+    const bColor = applyAlpha(currentCanvasBorderColor, borderOpacity);
+    const bStyle = currentCanvasBorderStyle;
+
+    let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${svgH}" viewBox="0 0 ${baseW * baseScale * renderScale} ${baseH * baseScale * renderScale}">`;
+
+    // Background
+    if (!isTransparent) {
+        svg += `<rect x="0" y="0" width="${baseW * baseScale * renderScale}" height="${baseH * baseScale * renderScale}" fill="${bgColor}" rx="${radius * renderScale}" ry="${radius * renderScale}"/>`;
     }
-    const svgData = signaturePad.toDataURL("image/svg+xml");
-    const link = document.createElement("a");
-    link.download = `firma-${Date.now()}.svg`;
-    link.href = svgData;
-    link.click();
-    showToast(i18n[State.currentLang as keyof typeof i18n].toastSvgDownloaded);
+
+    // Strokes Container (with clipping if needed)
+    if (exportClipOutOfBounds) {
+        const clipId = `clip-${Date.now()}`;
+        svg += `<defs><clipPath id="${clipId}"><rect x="${shiftX * renderScale}" y="${shiftY * renderScale}" width="${baseW * fitScale * renderScale}" height="${baseH * fitScale * renderScale}" rx="${(radius / baseScale) * fitScale * renderScale}"/></clipPath></defs>`;
+        svg += `<g clip-path="url(#${clipId})">`;
+    } else {
+        svg += `<g>`;
+    }
+
+    const placement = {
+        scale: fitScale * renderScale,
+        x: (shiftX - baseMinX * fitScale) * renderScale,
+        y: (shiftY - baseMinY * fitScale) * renderScale
+    };
+    data.forEach(stroke => { svg += strokeToSvg(stroke as Stroke, placement); });
+
+    svg += `</g>`;
+
+    // SVG Border
+    if (borderWidth > 0 && bStyle !== 'none') {
+        const sw = borderWidth * baseScale * renderScale;
+        const dashSlider = document.getElementById('borderDashSlider') as HTMLInputElement;
+        const dash = parseFloat(dashSlider?.value || '4') * baseScale * renderScale;
+        
+        let dashArray = 'none';
+        if (bStyle === 'dashed') dashArray = `${dash}, ${dash}`;
+        else if (bStyle === 'dotted') dashArray = `${Math.max(1, sw/2)}, ${dash}`;
+
+        const offset = State.borderOffset * baseScale * renderScale;
+        const totalInset = (sw / 2) + offset;
+        
+        svg += `<rect x="${totalInset}" y="${totalInset}" width="${baseW * baseScale * renderScale - sw - (offset * 2)}" height="${baseH * baseScale * renderScale - sw - (offset * 2)}" 
+                fill="none" stroke="${bColor}" stroke-width="${sw}" 
+                stroke-dasharray="${dashArray}" 
+                stroke-linecap="${bStyle === 'dotted' ? 'round' : 'butt'}"
+                rx="${Math.max(0, radius * renderScale - totalInset)}" ry="${Math.max(0, radius * renderScale - totalInset)}"/>`;
+    }
+
+    svg += `</svg>`;
+    return svg;
 }
 
-export async function copyPngToClipboard() {
-    if (signaturePad.isEmpty()) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
-        return;
-    }
-    try {
-        const dataURL = signaturePad.toDataURL("image/png");
-        const resp = await fetch(dataURL);
-        const blob = await resp.blob();
-        await navigator.clipboard.write([
-            new ClipboardItem({ "image/png": blob })
-        ]);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastPngCopied);
-    } catch (err) {
-        console.error(err);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, "#ef4444");
-    }
-}
+
 export function copySelection() {
     if (State.selectedStrokeIndices.length === 0) return;
     const data = signaturePad.toData();
     const strokes = State.selectedStrokeIndices.map(idx => JSON.parse(JSON.stringify(data[idx])));
     setClipboardStrokes(strokes);
-    showToast(i18n[State.currentLang as keyof typeof i18n].toastStrokesCopied, "#6366f1");
+    showToast(translate('toastStrokesCopied'), 'info');
 }
 
 export function pasteSelection() {
@@ -342,9 +584,12 @@ export function pasteSelection() {
         return clone;
     });
 
+    // The next paste lands beside this one instead of on top of it
+    setClipboardStrokes(newStrokes);
+
     // Append new strokes
     const nextData = [...data, ...newStrokes];
-    signaturePad.fromData(nextData);
+    safeFromData(nextData);
 
     // Select the new strokes
     const newIndices = newStrokes.map((_: any, i: number) => data.length + i);
@@ -354,8 +599,10 @@ export function pasteSelection() {
     drawSelectionHighlights();
     syncControlsWithSelection();
     updateTransformPanelState();
+    updateSelectionInfo();
+    updateHintVisibility();
 
-    showToast(i18n[State.currentLang as keyof typeof i18n].toastStrokesPasted, "#6366f1");
+    showToast(translate('toastStrokesPasted'), 'info');
 }
 
 export function deleteSelection() {
@@ -363,14 +610,14 @@ export function deleteSelection() {
     saveState();
     const data = signaturePad.toData();
     const next = data.filter((_, i) => !State.selectedStrokeIndices.includes(i));
-    signaturePad.fromData(next);
+    safeFromData(next);
 
     setSelectedIndices([]);
     updateSelectedBounds();
     drawSelectionHighlights();
     updateTransformPanelState();
-
-    if (next.length === 0 && hint) hint.classList.remove('hidden');
+    updateSelectionInfo();
+    updateHintVisibility();
 }
 
 export function rotateSelection90(dir: 'cw' | 'ccw') {
@@ -400,7 +647,7 @@ export function rotateSelection90(dir: 'cw' | 'ccw') {
         });
     });
 
-    signaturePad.fromData(data);
+    safeFromData(data);
     updateSelectedBounds();
     drawSelectionHighlights();
 }
@@ -429,14 +676,14 @@ export function flipSelection(axis: 'h' | 'v') {
         });
     });
 
-    signaturePad.fromData(data);
+    safeFromData(data);
     updateSelectedBounds();
     drawSelectionHighlights();
 }
 
 export function scaleSelection(factor: number, save = true, baseData: any = null) {
     if (State.selectedStrokeIndices.length === 0) return;
-    if (save && !baseData) saveState();
+    if (save && !baseData) saveState('scale');
 
     // If baseData is provided, we use IT as the source truth (for previewing), otherwise we use current data
     const sourceData = baseData ? JSON.parse(JSON.stringify(baseData)) : signaturePad.toData();
@@ -460,10 +707,9 @@ export function scaleSelection(factor: number, save = true, baseData: any = null
             const srcPoints = sourceData[idx].points;
 
             const newPoints = srcPoints.map((p: any) => ({
+                ...p,
                 x: cx + (p.x - cx) * factor,
-                y: cy + (p.y - cy) * factor,
-                pressure: p.pressure,
-                color: p.color
+                y: cy + (p.y - cy) * factor
             }));
 
             data[idx].points = newPoints;
@@ -472,7 +718,19 @@ export function scaleSelection(factor: number, save = true, baseData: any = null
         }
     });
 
-    signaturePad.fromData(data);
+    safeFromData(data);
     updateSelectedBounds();
     drawSelectionHighlights();
+}
+
+function fillRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+}
+
+function strokeRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.stroke();
 }

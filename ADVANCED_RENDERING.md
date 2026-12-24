@@ -1,0 +1,45 @@
+# Motor de trazo
+
+El trazo que se ve al dibujar, el de la muestra del panel y el de los archivos exportados salen de la misma función, `buildStrokeShape`. Cada trazo es una forma rellena hecha con curvas de Bézier, no una línea con grosor fijo.
+
+## Archivos
+
+| Archivo | Función |
+| :--- | :--- |
+| `src/scripts/stroke-input.ts` | Recoge las posiciones del puntero y dibuja el trazo en curso |
+| `src/scripts/stroke-engine.ts` | Limpia las posiciones, calcula el grosor y construye el contorno. Lo pinta en un canvas o lo escribe como `<path>` |
+| `src/scripts/curve-fitting.ts` | Ajusta curvas de Bézier cúbicas a una lista de puntos (algoritmo de Schneider) |
+
+`signature_pad` solo aporta los eventos de inicio y fin y la lista de trazos. No pinta nada.
+
+## Pasos
+
+1. **Captura.** Se usan todas las posiciones que entrega el navegador (`getCoalescedEvents`), no solo una por fotograma.
+2. **Limpieza** (`refineStroke`, una sola vez, al soltar):
+   - Reparte los puntos a la misma distancia sobre una curva Catmull-Rom centrípeta.
+   - Suaviza con una regresión cuadrática local, que quita el temblor sin encoger los bucles. El control "Suavizado de curvas" decide cuánto; en 0 % no se suaviza.
+   - Detecta las esquinas y suaviza cada tramo por separado para que sigan siendo esquinas.
+   - Guarda en cada punto un peso (`weight`) de 0, fino, a 1, grueso. Depende de la velocidad o, con un lápiz que la informe, de la presión.
+3. **Contorno** (`buildStrokeShape`): desplaza los dos bordes según el peso, afina las puntas, redondea los giros más cerrados que la punta y ajusta curvas de Bézier a cada borde.
+
+El peso se guarda en el punto, así que mover, girar, escalar, copiar o deshacer no cambia la forma del trazo.
+
+Las distancias y velocidades de la limpieza se miden en píxeles de pantalla. El zoom no cambia cuánto se suaviza el gesto.
+
+## Estilos
+
+El grosor mínimo y máximo de cada estilo está en `getThicknessRange` (`canvas.ts`). El suavizado y las puntas, en `PROFILES` (`stroke-engine.ts`).
+
+| Estilo | Grosor respecto al elegido | Puntas |
+| :--- | :--- | :--- |
+| Fino | 95–105 % | Redondas |
+| Marcador | 90–110 % | Redondas |
+| Pluma | 60–140 % | Algo afinadas |
+| Natural | 50–150 % | Afinadas |
+| Pincel | 20–180 % | Muy afinadas |
+
+"Trazo uniforme" iguala el mínimo y el máximo y quita el afinado.
+
+## SVG
+
+Cada trazo es un único `<path>` relleno con la regla `nonzero`. La opacidad va en `fill-opacity`, porque varios editores vectoriales no leen `rgba()`.

@@ -1,121 +1,241 @@
 import { createIcons as lucideCreateIcons, icons } from 'lucide';
-import { currentLang, UIConfig, I18nContent, setDynamicRefs } from '@/scripts/state';
+import { currentLang, UIConfig, I18nContent, setDynamicRefs, customColors, favoriteColors, State, setLang, container, history, redoStack } from '@/scripts/state';
 
 // ... (skipping i18n and UI_CONFIG constant definitions which are huge)
 
 
 export const i18n: I18nContent = {
     es: {
-        drawMode: "Modo Dibujo (P)",
-        selectMode: "Modo Selección (V)",
-        transformMode: "Modo Transformar (T)",
-        panMode: "Mover Espacio (H)",
+        drawMode: "Dibujar (P)",
+        selectMode: "Seleccionar (V)",
+        transformMode: "Transformar (T)",
+        panMode: "Mover el espacio (H)",
         undo: "Deshacer",
         redo: "Rehacer",
         clear: "Limpiar",
-        export: "EXPORTAR",
+        export: "Exportar",
         copyPng: "Copiar PNG al Portapapeles",
         downloadPng: "Descargar como PNG",
         downloadSvg: "Descargar como SVG",
-        panelTitle: "PANEL DE CONTROL",
-        stroke: "TRAZO",
+        downloadJpg: "Descargar como JPG",
+        downloadWebp: "Descargar como WEBP",
+        copyBase64Png: "Copiar PNG como Base64",
+        copyBase64Svg: "Copiar SVG como Base64",
+        copyBase64Jpg: "Copiar JPG como Base64",
+        copyBase64Webp: "Copiar WEBP como Base64",
+        exportSettings: "Configuración de exportación",
+        quality: "Calidad",
+        dpi: "Resolución",
+        panelTitle: "Ajustes",
+        stroke: "Trazo",
         natural: "Natural",
         marker: "Marcador",
         pen: "Pluma",
         brush: "Pincel",
         fine: "Fino",
-        preview: "PREVISUALIZACIÓN",
-        color: "COLOR",
-        opacity: "OPACIDAD",
-        thickness: "GROSOR",
-        canvas: "LIENZO",
+        preview: "Previsualización",
+        color: "Color",
+        opacity: "Opacidad",
+        thickness: "Grosor",
+        canvas: "Lienzo",
         normal: "Normal",
         medium: "Medio",
         large: "Grande",
-        width: "ANCHO",
-        height: "ALTO",
-        zoom: "ZOOM",
-        fullscreen: "PANTALLA COMPLETA",
-        darkMode: "MODO OSCURO",
-        language: "IDIOMA",
-        recenter: "RECENTRAR",
-        autoAdjust: "AJUSTAR AUTOMÁTICAMENTE",
+        width: "Ancho",
+        height: "Alto",
+        zoom: "Zoom",
+        fullscreen: "Pantalla completa",
+        darkMode: "Modo oscuro",
+        language: "Idioma",
+        recenter: "Centrar lienzo",
+        autoAdjust: "Ajustar automáticamente",
         canvasHint: "Dibuja tu firma aquí",
-        canvasHintSub: "(Compatible con tabletas digitales)",
-        toastSuccess: "Firma copiada al portapapeles",
-        toastError: "Error al copiar PNG",
+        canvasHintSub: "Con ratón, dedo o tableta digital",
         toastSignFirst: "Por favor, firma primero",
         toastStrokesCopied: "Trazos copiados",
         toastStrokesPasted: "Trazos pegados",
-        toastPngDownloaded: "PNG descargado",
-        toastSvgDownloaded: "SVG descargado",
-        toastPngCopied: "Firma copiada como PNG",
-        transformation: "TRANSFORMACIÓN",
-        rotateL: "Girar Izquierda",
-        rotateR: "Girar Derecha",
-        flipH: "Reflejo Horizontal",
-        flipV: "Reflejo Vertical",
+        toastDownloaded: "{format} descargado",
+        toastImageCopied: "Imagen copiada",
+        toastSvgCopied: "Código SVG copiado",
+        toastBase64Copied: "Código Base64 copiado",
+        toastExportError: "No se pudo exportar la firma",
+        toastCopyError: "No se pudo copiar al portapapeles",
+        transformation: "Transformación",
+        rotateL: "Girar a la izquierda",
+        rotateR: "Girar a la derecha",
+        flipH: "Reflejo horizontal",
+        flipV: "Reflejo vertical",
         scale: "Escalar",
         float: "Flotar",
         dock: "Fijar",
-        workspaceTitle: "ESPACIO DE TRABAJO",
-        settings: "CONFIGURACIÓN"
+        workspaceTitle: "Crear una firma vectorial",
+        settings: "Configuración",
+        backgroundColor: "Color de fondo",
+        borderRadius: "Radio de borde",
+        borderType: "Tipo de borde",
+        borderColor: "Color de borde",
+        borderWidth: "Grosor de borde",
+        borderOffset: "Separación de borde",
+        solid: "Sólido",
+        dashed: "Guiones",
+        dotted: "Puntos",
+        borderSpacing: "Espaciado de borde",
+        toastMaxFavorites: "Máximo 4 favoritos permitidos",
+        exportModalTitle: "Exportar firma",
+        exportModalSub: "Ajusta los parámetros antes de finalizar",
+        confirmExport: "Exportar ahora",
+        confirmCopy: "Copiar al portapapeles",
+        format: "Formato",
+        action: "Acción",
+        clipOutOfBounds: "Recortar trazos fuera del lienzo",
+        viewClipOutOfBounds: "Ocultar trazos fuera del lienzo",
+        copyImage: "Copiar imagen",
+        copyBase64: "Copiar Base64",
+        download: "Descargar",
+        uniform: "Trazo uniforme",
+        smoothing: "Suavizado de curvas",
+        colorQuality: "Intensidad de color",
+        showGrid: "Ver cuadrícula",
+        colorFilter: "Filtro de color",
+        applyFilter: "Habilitar filtro de color",
+        appName: "Firmas",
+        pageSign: "Firmar",
+        pageConvert: "Convertir",
+        togglePanel: "Ajustes (M)",
+        close: "Cerrar",
+        increase: "Aumentar",
+        decrease: "Disminuir",
+        none: "Ninguno",
+        transparent: "Transparente",
+        customColor: "Color personalizado",
+        colorPickerTitle: "Color personalizado",
+        addFavorite: "Añadir a favoritos",
+        favorites: "Favoritos",
+        applyColor: "Aplicar color",
+        transformHint: "Selecciona un trazo para girarlo, reflejarlo o escalarlo.",
+        backgroundOpacity: "Opacidad del fondo",
+        borderOpacity: "Opacidad del borde",
+        dpiOriginal: "Original",
+        extraScale: "Escala extra",
+        safeMargin: "Margen de seguridad",
+        base64Output: "Código Base64",
+        selectedStrokes: "Trazos seleccionados"
     },
     en: {
-        drawMode: "Drawing Mode (P)",
-        selectMode: "Selection Mode (V)",
-        transformMode: "Transform Mode (T)",
-        panMode: "Pan Workspace (H)",
+        drawMode: "Draw (P)",
+        selectMode: "Select (V)",
+        transformMode: "Transform (T)",
+        panMode: "Pan the workspace (H)",
         undo: "Undo",
         redo: "Redo",
         clear: "Clear",
-        export: "EXPORT",
+        export: "Export",
         copyPng: "Copy PNG to Clipboard",
         downloadPng: "Download as PNG",
         downloadSvg: "Download as SVG",
-        panelTitle: "CONTROL PANEL",
-        stroke: "STROKE",
+        downloadJpg: "Download as JPG",
+        downloadWebp: "Download as WEBP",
+        copyBase64Png: "Copy PNG as Base64",
+        copyBase64Svg: "Copy SVG as Base64",
+        copyBase64Jpg: "Copy JPG as Base64",
+        copyBase64Webp: "Copy WEBP as Base64",
+        exportSettings: "Export settings",
+        quality: "Quality",
+        dpi: "Resolution",
+        panelTitle: "Settings",
+        stroke: "Stroke",
         natural: "Natural",
         marker: "Marker",
         pen: "Pen",
         brush: "Brush",
         fine: "Fine",
-        preview: "PREVIEW",
-        color: "COLOR",
-        opacity: "OPACITY",
-        thickness: "THICKNESS",
-        canvas: "CANVAS",
+        preview: "Preview",
+        color: "Color",
+        opacity: "Opacity",
+        thickness: "Thickness",
+        canvas: "Canvas",
         normal: "Normal",
         medium: "Medium",
         large: "Large",
-        width: "WIDTH",
-        height: "HEIGHT",
-        zoom: "ZOOM",
-        fullscreen: "FULL SCREEN",
-        darkMode: "DARK MODE",
-        language: "LANGUAGE",
-        recenter: "RECENTER",
-        autoAdjust: "AUTO ADJUST",
+        width: "Width",
+        height: "Height",
+        zoom: "Zoom",
+        fullscreen: "Full screen",
+        darkMode: "Dark mode",
+        language: "Language",
+        recenter: "Center canvas",
+        autoAdjust: "Auto adjust",
         canvasHint: "Draw your signature here",
-        canvasHintSub: "(Tablet compatible)",
-        toastSuccess: "Signature copied to clipboard",
-        toastError: "Error copying PNG",
+        canvasHintSub: "With a mouse, finger or pen tablet",
         toastSignFirst: "Please sign first",
         toastStrokesCopied: "Strokes copied",
         toastStrokesPasted: "Strokes pasted",
-        toastPngDownloaded: "PNG downloaded",
-        toastSvgDownloaded: "SVG downloaded",
-        toastPngCopied: "Signature copied as PNG",
-        transformation: "TRANSFORMATION",
-        rotateL: "Rotate Left",
-        rotateR: "Rotate Right",
-        flipH: "Flip Horizontal",
-        flipV: "Flip Vertical",
+        toastDownloaded: "{format} downloaded",
+        toastImageCopied: "Image copied",
+        toastSvgCopied: "SVG code copied",
+        toastBase64Copied: "Base64 code copied",
+        toastExportError: "The signature could not be exported",
+        toastCopyError: "Could not copy to the clipboard",
+        transformation: "Transform",
+        rotateL: "Rotate left",
+        rotateR: "Rotate right",
+        flipH: "Flip horizontally",
+        flipV: "Flip vertically",
         scale: "Scale",
         float: "Float",
         dock: "Dock",
-        workspaceTitle: "WORKSPACE",
-        settings: "SETTINGS"
+        workspaceTitle: "Create a vector signature",
+        settings: "Preferences",
+        backgroundColor: "Background color",
+        borderRadius: "Border radius",
+        borderType: "Border type",
+        borderColor: "Border color",
+        borderWidth: "Border width",
+        borderOffset: "Border inset",
+        solid: "Solid",
+        dashed: "Dashed",
+        dotted: "Dotted",
+        borderSpacing: "Border spacing",
+        toastMaxFavorites: "Maximum 4 favorites allowed",
+        exportModalTitle: "Export signature",
+        exportModalSub: "Adjust parameters before finishing",
+        confirmExport: "Export now",
+        confirmCopy: "Copy to clipboard",
+        format: "Format",
+        action: "Action",
+        clipOutOfBounds: "Clip strokes outside the canvas",
+        viewClipOutOfBounds: "Hide strokes outside the canvas",
+        copyImage: "Copy image",
+        copyBase64: "Copy Base64",
+        download: "Download",
+        uniform: "Uniform stroke",
+        smoothing: "Curve smoothing",
+        colorQuality: "Color intensity",
+        showGrid: "Show grid",
+        colorFilter: "Color filter",
+        applyFilter: "Enable color filter",
+        appName: "Signatures",
+        pageSign: "Sign",
+        pageConvert: "Convert",
+        togglePanel: "Settings (M)",
+        close: "Close",
+        increase: "Increase",
+        decrease: "Decrease",
+        none: "None",
+        transparent: "Transparent",
+        customColor: "Custom color",
+        colorPickerTitle: "Custom color",
+        addFavorite: "Add to favorites",
+        favorites: "Favorites",
+        applyColor: "Apply color",
+        transformHint: "Select a stroke to rotate, flip or scale it.",
+        backgroundOpacity: "Background opacity",
+        borderOpacity: "Border opacity",
+        dpiOriginal: "Original",
+        extraScale: "Extra scale",
+        safeMargin: "Safety margin",
+        base64Output: "Base64 code",
+        selectedStrokes: "Selected strokes"
     }
 };
 
@@ -123,7 +243,7 @@ export const UI_CONFIG: UIConfig = {
     modes: [
         { id: 'draw', icon: 'Pencil', titleKey: 'drawMode', shortcut: 'P' },
         { id: 'select', icon: 'MousePointer2', titleKey: 'selectMode', shortcut: 'V' },
-        { id: 'transform', icon: 'MoveDiagonal', titleKey: 'transformMode', shortcut: 'T' },
+        { id: 'transform', icon: 'Move', titleKey: 'transformMode', shortcut: 'T' },
         { id: 'pan', icon: 'Hand', titleKey: 'panMode', shortcut: 'H' }
     ],
     tools: [
@@ -139,29 +259,22 @@ export const UI_CONFIG: UIConfig = {
         { id: 'brush', preset: 'brush', key: 'brush' }
     ],
     colors: [
+        { color: 'transparent', label: 'none' },
         { color: '#ffffff', active: true },
         { color: '#6366f1' },
         { color: '#06b6d4' },
         { color: '#000000', border: true }
     ],
     canvasPresets: [
-        { id: 'normal', size: 'normal', key: 'normal', active: true },
-        { id: 'medium', size: 'medium', key: 'medium' },
-        { id: 'large', size: 'large', key: 'large' }
+        { id: 'normal', size: 'normal', key: 'normal', width: 836, height: 400 },
+        { id: 'medium', size: 'medium', key: 'medium', width: 1200, height: 600 },
+        { id: 'large', size: 'large', key: 'large', width: 1600, height: 800 }
     ],
     languages: [
         { id: 'es', label: 'ES', active: true },
         { id: 'en', label: 'EN' }
     ],
-    workspaceShortcuts: [
-        { id: 'centerCanvasBtn', icon: 'Focus', i18nKey: 'recenter', titleKey: 'recenter' },
-        { id: 'resetSizeBtn', icon: 'Maximize', i18nKey: 'autoAdjust' }
-    ],
-    exportOptions: [
-        { id: 'copyPngBtn', icon: 'Copy', i18nKey: 'copyPng' },
-        { id: 'downloadPngBtn', icon: 'Image', i18nKey: 'downloadPng' },
-        { id: 'downloadSvgBtn', icon: 'FileCode', i18nKey: 'downloadSvg' }
-    ],
+    exportOptions: [],
     settings: [
         { id: 'fullscreenRow', i18nKey: 'fullscreen', type: 'button', btnId: 'fullscreenBtn', icon: 'Maximize' },
         { id: 'darkModeRow', i18nKey: 'darkMode', type: 'toggle', toggleId: 'darkModeToggle' },
@@ -174,10 +287,12 @@ export function renderUIComponents() {
     renderTools();
     renderExportOptions();
     renderStrokePresets();
-    renderColorPicker();
+    renderColorPicker('colorPicker');
+    renderColorPicker('canvasBgPicker');
+    renderColorPicker('canvasBorderColorPicker');
+    renderColorPicker('converterColorPicker');
     renderCanvasPresets();
     renderSettings();
-    renderWorkspaceShortcuts();
     renderLanguageButtons();
 
     // Initial icon creation
@@ -202,13 +317,17 @@ function renderModes() {
     const lang = currentLang as keyof I18nContent;
 
     container.innerHTML = UI_CONFIG.modes.map(mode => `
-        <button class="preset-btn ${mode.id === 'draw' ? 'active' : ''}" 
-                data-mode="${mode.id}" 
-                title="${i18n[lang] ? i18n[lang][mode.titleKey] : mode.id}">
+        <button type="button" class="preset-btn ${mode.id === State.currentMode ? 'active' : ''}"
+                data-mode="${mode.id}"
+                aria-pressed="${mode.id === State.currentMode}"
+                title="${i18n[lang] ? i18n[lang][mode.titleKey] : mode.id}" aria-label="${i18n[lang] ? i18n[lang][mode.titleKey] : mode.id}">
             <i data-lucide="${mode.icon}"></i>
         </button>
     `).join('');
 }
+
+const isToolDisabled = (id: string) =>
+    (id === 'undoBtn' && history.length === 0) || (id === 'redoBtn' && redoStack.length === 0);
 
 function renderTools() {
     const container = document.getElementById('historyTools');
@@ -218,8 +337,8 @@ function renderTools() {
     container.innerHTML = UI_CONFIG.tools.map(tool => `
         <button class="header-tool-btn" 
                 id="${tool.id}" 
-                title="${(i18n[lang] && i18n[lang][tool.i18nKey]) ? i18n[lang][tool.i18nKey] : tool.id}"
-                ${tool.disabled ? 'disabled' : ''}>
+                title="${(i18n[lang] && i18n[lang][tool.i18nKey]) ? i18n[lang][tool.i18nKey] : tool.id}" aria-label="${(i18n[lang] && i18n[lang][tool.i18nKey]) ? i18n[lang][tool.i18nKey] : tool.id}"
+                ${isToolDisabled(tool.id) ? 'disabled' : ''}>
             <i data-lucide="${tool.icon}"></i>
         </button>
     `).join('');
@@ -244,7 +363,7 @@ function renderStrokePresets() {
     const lang = currentLang as keyof I18nContent;
 
     container.innerHTML = UI_CONFIG.strokePresets.map(preset => `
-        <button class="preset-btn ${preset.id === 'natural' ? 'active' : ''} preset-btn-flex" 
+        <button class="preset-btn ${preset.id === State.currentStrokeType ? 'active' : ''}" 
                 data-preset="${preset.id}" 
                 id="btn${preset.id.charAt(0).toUpperCase() + preset.id.slice(1)}"
                 data-i18n="${preset.key}">
@@ -253,22 +372,48 @@ function renderStrokePresets() {
     `).join('');
 }
 
-function renderColorPicker() {
-    const container = document.getElementById('colorPicker');
-    if (!container) return;
+export const translate = (key: string) => i18n[currentLang]?.[key] ?? key;
 
-    const dots = UI_CONFIG.colors.map(c => `
-        <div class="color-dot ${c.active ? 'active' : ''}" 
-             style="background: ${c.color}; ${c.border ? 'border: 1px solid var(--glass-border);' : ''}" 
-             data-color="${c.color}"></div>
-    `).join('');
+export function renderColorPicker(containerId: string) {
+    const containerEl = document.getElementById(containerId);
+    if (!containerEl) return;
 
-    container.innerHTML = `
-        ${dots}
-        <div class="custom-color-btn" id="customColorBtn" title="Color personalizado">
-            <i data-lucide="Plus"></i>
-        </div>
-        <input type="color" id="hiddenColorInput" style="display: none;">
+    let currentVal = customColors[containerId];
+    if (!currentVal) {
+        if (containerId === 'colorPicker') currentVal = State.lastBaseColor;
+        else if (containerId === 'canvasBgPicker') currentVal = container?.dataset.bgColor || 'transparent';
+        else if (containerId === 'canvasBorderColorPicker') currentVal = State.currentCanvasBorderColor;
+    }
+
+    // Transparent ink would leave strokes that nobody can see
+    const transparentDot = containerId === 'colorPicker' ? '' : `
+        <button type="button" class="color-dot is-transparent ${currentVal === 'transparent' ? 'active' : ''}"
+                data-color="transparent" title="${translate('transparent')}" aria-label="${translate('transparent')}"></button>
+    `;
+
+    const favDots = favoriteColors.map(color => {
+        const active = currentVal?.toLowerCase() === color.toLowerCase();
+        return `
+            <button type="button" class="color-dot ${active ? 'active' : ''}"
+                    style="background: ${color}"
+                    data-color="${color}" title="${color}" aria-label="${color}"></button>
+        `;
+    }).join('');
+
+    const customColor = customColors[containerId];
+    const customDotHtml = customColor ? `
+        <button type="button" class="color-dot custom-selected-dot active" style="background: ${customColor}" data-color="${customColor}" title="${customColor}" aria-label="${customColor}"></button>
+    ` : `
+        <button type="button" class="color-dot custom-selected-dot hidden" data-color="" aria-label="${translate('customColor')}"></button>
+    `;
+
+    containerEl.innerHTML = `
+        ${transparentDot}
+        ${favDots}
+        ${customDotHtml}
+        <button type="button" class="custom-color-btn" title="${translate('customColor')}" aria-label="${translate('customColor')}">
+            <i data-lucide="plus"></i>
+        </button>
     `;
 }
 
@@ -278,18 +423,29 @@ function renderCanvasPresets() {
     const lang = currentLang as keyof I18nContent;
 
     container.innerHTML = UI_CONFIG.canvasPresets.map(preset => `
-        <button class="preset-btn ${preset.active ? 'active' : ''} preset-btn-flex" 
+        <button class="preset-btn" 
                 data-size="${preset.size}" 
                 data-i18n="${preset.key}">
             ${i18n[lang] ? i18n[lang][preset.key] : preset.id}
         </button>
     `).join('');
+    syncCanvasPresets();
+}
+
+/** Marks the size preset that matches the sheet, if any. */
+export function syncCanvasPresets() {
+    if (!container) return;
+    const width = parseFloat(container.style.width), height = parseFloat(container.style.height);
+    document.querySelectorAll<HTMLElement>('#canvasSizePresets .preset-btn').forEach(btn => {
+        const preset = UI_CONFIG.canvasPresets.find(p => p.size === btn.dataset.size);
+        btn.classList.toggle('active', preset?.width === width && preset?.height === height);
+    });
 }
 
 function renderLanguageButtons() {
     const containers = document.querySelectorAll('.panel-lang-container');
     const html = UI_CONFIG.languages.map(lang => `
-        <button class="lang-btn ${lang.id === currentLang ? 'active' : ''}" 
+        <button class="lang-btn ${lang.id === State.currentLang ? 'active' : ''}" 
                 data-lang="${lang.id}">
             ${lang.label}
         </button>
@@ -307,10 +463,10 @@ function renderSettings() {
     container.innerHTML = UI_CONFIG.settings.map(s => {
         let control = '';
         if (s.type === 'button') {
-            control = `<button class="panel-toggle-btn" id="${s.btnId}"><i data-lucide="${s.icon}"></i></button>`;
+            control = `<button type="button" class="panel-toggle-btn" id="${s.btnId}" aria-label="${translate(s.i18nKey)}"><i data-lucide="${document.fullscreenElement ? 'minimize' : s.icon}"></i></button>`;
         } else if (s.type === 'toggle') {
             const checked = (s.id === 'darkModeRow' && isDark) ? 'checked' : '';
-            control = `<label class="toggle-switch"><input type="checkbox" id="${s.toggleId}" ${checked}><span class="slider"></span></label>`;
+            control = `<label class="toggle-switch"><input type="checkbox" id="${s.toggleId}" aria-label="${translate(s.i18nKey)}" ${checked}><span class="slider"></span></label>`;
         } else if (s.type === 'container') {
             control = `<div class="${s.class}"></div>`;
         }
@@ -324,25 +480,6 @@ function renderSettings() {
     }).join('');
 }
 
-function renderWorkspaceShortcuts() {
-    const containers = [
-        document.querySelector('.workspace-controls-bottom'),
-        document.getElementById('workspaceShortcutsHeader')
-    ];
-    const lang = currentLang as keyof I18nContent;
-
-    const html = UI_CONFIG.workspaceShortcuts.map(s => `
-        <button class="btn-secondary" id="${s.id}" ${s.titleKey ? `title="${(i18n[lang] && i18n[lang][s.titleKey]) ? i18n[lang][s.titleKey] : s.titleKey}"` : ''} data-i18n="${s.i18nKey}">
-            <i data-lucide="${s.icon}"></i>
-            ${(i18n[lang] && i18n[lang][s.i18nKey]) ? i18n[lang][s.i18nKey] : s.i18nKey}
-        </button>
-    `).join('');
-
-    containers.forEach(c => {
-        if (c) c.innerHTML = html;
-    });
-}
-
 export function updateGlobalReferences() {
     setDynamicRefs({
         colorDots: document.querySelectorAll('.color-dot'),
@@ -352,6 +489,7 @@ export function updateGlobalReferences() {
 }
 
 export function updateLanguage(lang: string) {
+    setLang(lang);
     document.documentElement.lang = lang;
     document.querySelectorAll('[data-i18n]').forEach(el => {
         const key = el.getAttribute('data-i18n');
@@ -362,5 +500,11 @@ export function updateLanguage(lang: string) {
                 el.textContent = i18n[lang][key];
             }
         }
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+        const label = i18n[lang]?.[el.getAttribute('data-i18n-title')!];
+        if (!label) return;
+        el.setAttribute('title', label);
+        el.setAttribute('aria-label', label);
     });
 }

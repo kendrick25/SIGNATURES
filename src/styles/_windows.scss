@@ -1,0 +1,374 @@
+// Floating windows: colour picker and export dialog. Both can be dragged by the header,
+// which sets left/top/transform inline, so the entrance uses the `scale` property instead.
+.floating-window {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 300px;
+    max-width: calc(100vw - 2 * var(--space-4));
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-xl);
+    background: var(--surface);
+    box-shadow: var(--shadow-popover);
+    z-index: var(--z-window);
+    overflow: hidden;
+    user-select: none;
+    animation: window-in var(--duration-popover) var(--ease-out);
+
+    &:focus {
+        outline: none;
+    }
+}
+
+@keyframes window-in {
+    from {
+        opacity: 0;
+        scale: 0.96;
+    }
+}
+
+.window-header {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--border);
+    cursor: grab;
+    touch-action: none;
+
+    &:active {
+        cursor: grabbing;
+    }
+
+    h2 {
+        font-size: var(--text-h3);
+    }
+
+    .header-actions {
+        display: flex;
+        gap: var(--space-1);
+    }
+}
+
+.window-content {
+    padding: var(--space-4);
+}
+
+// ---------- Colour picker ----------
+.picker-main {
+    position: relative;
+    height: 180px;
+    margin-bottom: var(--space-3);
+
+    canvas {
+        width: 100%;
+        height: 100%;
+        border-radius: var(--radius-lg);
+        cursor: crosshair;
+        touch-action: none;
+    }
+
+    #colorCursor {
+        position: absolute;
+        width: 14px;
+        height: 14px;
+        border: 2px solid #ffffff;
+        border-radius: 50%;
+        box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+    }
+}
+
+.picker-controls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+}
+
+#hueSlider {
+    appearance: none;
+    height: 12px;
+    border-radius: var(--radius-full);
+    background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+
+    @mixin thumb {
+        appearance: none;
+        width: 18px;
+        height: 18px;
+        border: 2px solid #ffffff;
+        border-radius: 50%;
+        background: transparent;
+        box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+    }
+
+    &::-webkit-slider-thumb {
+        @include thumb;
+    }
+
+    &::-moz-range-thumb {
+        @include thumb;
+    }
+}
+
+.favorites-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+
+.fav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-1);
+}
+
+.fav-controls {
+    display: flex;
+}
+
+.fav-action {
+    width: 18px;
+    height: 24px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    color: var(--fg-muted);
+    --icon-size: 12px;
+
+    &:hover {
+        background: var(--surface-3);
+        color: var(--fg);
+    }
+
+    &.remove-fav:hover {
+        color: var(--bad);
+    }
+}
+
+.rgb-inputs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-2);
+}
+
+.rgb-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+
+.custom-number-input {
+    display: flex;
+    height: var(--control-height);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+
+    &:focus-within {
+        border-color: var(--focus-ring);
+    }
+
+    input {
+        flex: 1;
+        min-width: 0;
+        border: none;
+        outline: none;
+        background: transparent;
+        text-align: center;
+        font-size: var(--text-small);
+    }
+
+    .input-arrows {
+        display: flex;
+        flex-direction: column;
+
+        button {
+            flex: 1;
+            width: 22px;
+            padding: 0;
+            border-radius: 0;
+            color: var(--fg-muted);
+            --icon-size: 12px;
+
+            &:hover {
+                background: var(--surface-3);
+                color: var(--fg);
+            }
+
+            &:focus-visible {
+                outline-offset: -2px;
+            }
+        }
+    }
+}
+
+.hex-input-group {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+
+    #hexInput {
+        flex: 1;
+        min-width: 0;
+        font-family: var(--font-mono);
+    }
+
+    #currentColorPreview {
+        width: var(--control-height);
+        height: var(--control-height);
+        flex: none;
+        border-radius: var(--radius-lg);
+        box-shadow: inset 0 0 0 1px var(--border-strong);
+    }
+}
+
+// ---------- Export ----------
+#exportModal {
+    width: min(960px, calc(100vw - 2 * var(--space-6)));
+    max-width: none;
+    max-height: min(680px, calc(100dvh - 2 * var(--space-6)));
+    // Scrim drawn as shadow so it follows the window without another element
+    box-shadow: var(--shadow-popover), 0 0 0 200vmax var(--scrim);
+}
+
+.export-modal-content {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    padding: 0;
+}
+
+.export-preview-box {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--bg);
+}
+
+#exportPreviewContainer {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    padding: var(--space-6);
+
+    img,
+    svg {
+        max-width: 100%;
+        max-height: 360px;
+        height: auto;
+        background: var(--paper);
+        box-shadow: var(--shadow-paper);
+    }
+}
+
+.preview-info {
+    display: flex;
+    justify-content: space-between;
+    padding: var(--space-3) var(--space-4);
+    border-top: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: var(--text-eyebrow);
+    color: var(--fg-muted);
+
+    #previewFormat {
+        color: var(--fg);
+    }
+}
+
+.export-settings-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-left: 1px solid var(--border);
+}
+
+.export-settings-form {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    padding: var(--space-4);
+}
+
+.export-format-selector {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+}
+
+.export-actions {
+    flex-shrink: 0;
+    padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+}
+
+.apply-btn {
+    width: 100%;
+    min-height: 44px;
+}
+
+.base64-textarea {
+    height: 100px;
+    resize: none;
+}
+
+@media (max-width: 768px) {
+
+    // Bottom sheet. !important beats the inline position set by dragging.
+    #exportModal {
+        inset: auto 0 0 0 !important;
+        transform: none !important;
+        width: 100%;
+        max-height: 92dvh;
+        border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+        animation: sheet-in var(--duration-surface) cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    .export-modal-content {
+        display: flex;
+        flex-direction: column;
+        overflow-y: auto;
+    }
+
+    .export-preview-box {
+        flex-shrink: 0;
+    }
+
+    #exportPreviewContainer {
+        padding: var(--space-4);
+
+        img,
+        svg {
+            max-height: 150px;
+        }
+    }
+
+    .export-settings-panel {
+        min-height: auto;
+        border-left: none;
+    }
+
+    .export-settings-form {
+        overflow: visible;
+    }
+
+    .export-actions {
+        position: sticky;
+        bottom: 0;
+        background: var(--surface);
+    }
+}
+
+@keyframes sheet-in {
+    from {
+        translate: 0 100%;
+    }
+}

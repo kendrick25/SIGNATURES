@@ -1,4 +1,7 @@
-import { State, signaturePad, setThickness, setLastColor, setAlpha, setStrokeType } from '@/scripts/state';
+import {
+    State, signaturePad, setThickness, setLastColor, setAlpha, setStrokeType, setUniform, customColors, favoriteColors
+} from '@/scripts/state';
+import { i18n, renderColorPicker, createIcons } from '@/scripts/data';
 
 export function updateSelectedBounds(customData: any = null) {
     const el = document.getElementById('selectedBounds');
@@ -21,12 +24,12 @@ export function updateSelectedBounds(customData: any = null) {
 
     const zoom = State.workspaceScale;
 
-    // Bounding box only exists in transform mode now
+    // Bounding box only exists in transform mode
     el.classList.remove('no-handles');
-    el.style.border = `${1.5 / zoom}px dashed var(--primary)`;
+    el.style.border = `${1 / zoom}px dashed var(--accent-text)`;
+    el.style.background = 'transparent';
     el.style.opacity = '1';
     el.style.pointerEvents = 'auto';
-    el.style.background = 'transparent';
 
     const handles = el.querySelectorAll('.resize-handle') as NodeListOf<HTMLElement>;
     handles.forEach(h => {
@@ -55,10 +58,10 @@ export function syncControlsWithSelection() {
     if (State.selectedStrokeIndices.length === 0) return;
     const data = signaturePad.toData();
     const first = data[State.selectedStrokeIndices[0]];
-    if (!first) return;
+    if (!first || typeof first.maxWidth === 'undefined' || typeof first.minWidth === 'undefined') return;
 
     const currentThicknessVal = (first.maxWidth + first.minWidth) / 2;
-    const strokeColor = first.penColor || '#ffffff';
+    const strokeColor = first.penColor || (first as any).color || '#ffffff';
     let base = '#ffffff', alpha = 1.0;
 
     if (strokeColor.startsWith('rgba')) {
@@ -72,6 +75,12 @@ export function syncControlsWithSelection() {
     setLastColor(base);
     setAlpha(alpha);
     setThickness(currentThicknessVal);
+    signaturePad.penColor = strokeColor; // The next stroke uses the colour shown in the panel
+
+    const isUniform = first.minWidth === first.maxWidth;
+    setUniform(isUniform);
+    const uniformToggle = document.getElementById('uniformToggle') as HTMLInputElement | null;
+    if (uniformToggle) uniformToggle.checked = isUniform;
 
     // Update UI
     const alphaSlider = document.getElementById('alphaSlider') as HTMLInputElement;
@@ -79,16 +88,22 @@ export function syncControlsWithSelection() {
     if (alphaSlider) alphaSlider.value = alpha.toString();
     if (alphaVal) alphaVal.innerText = Math.round(alpha * 100) + '%';
 
-    const colorDots = document.querySelectorAll('.color-dot');
-    colorDots.forEach(dot => {
-        dot.classList.toggle('active', dot.getAttribute('data-color')?.toLowerCase() === base.toLowerCase());
-    });
+    const isFavorite = favoriteColors.some(color => color.toLowerCase() === base.toLowerCase());
+    customColors.colorPicker = isFavorite ? '' : base;
+    renderColorPicker('colorPicker');
+    createIcons();
 
-    const variety = first.maxWidth / first.minWidth;
-    let detectedType = 'natural';
-    if (variety > 4) detectedType = 'pen';
-    else if (variety < 1.1) detectedType = 'marker';
-    else detectedType = 'natural';
+    const s = first as any;
+    let detectedType = s.strokeType || 'natural';
+
+    // If no explicit type stored, fallback to detection by variety
+    if (!s.strokeType) {
+        const variety = (s.maxWidth || 0) / (s.minWidth || 0.1);
+        if (variety >= 7) detectedType = 'brush';
+        else if (variety >= 3) detectedType = 'pen';
+        else if (variety < 1.1) detectedType = 'marker';
+        else detectedType = 'natural';
+    }
 
     setStrokeType(detectedType);
     const strokeBtns = document.querySelectorAll('#strokeTypePresets .preset-btn');
@@ -111,7 +126,20 @@ export function updateTransformPanelState() {
         (el as HTMLButtonElement | HTMLInputElement).disabled = !hasSelection;
     });
 
-    // Add a visual visual hint for the disabled state
-    transformPanel.style.opacity = hasSelection ? '1' : '0.4';
-    transformPanel.style.pointerEvents = hasSelection ? 'auto' : 'none';
+    // Explain why the controls are off instead of only dimming them
+    transformPanel.classList.toggle('is-disabled', !hasSelection);
+    document.getElementById('transformHint')?.classList.toggle('hidden', hasSelection);
+}
+
+export function updateSelectionInfo() {
+    const el = document.getElementById('selectionInfo');
+    if (!el) return;
+
+    const count = State.selectedStrokeIndices.length;
+    if (count > 0) {
+        el.innerText = `${i18n[State.currentLang].selectedStrokes}: ${count}`;
+        el.style.display = 'block';
+    } else {
+        el.style.display = 'none';
+    }
 }
