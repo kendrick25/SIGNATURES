@@ -1,4 +1,5 @@
 import { State, signaturePad, setThickness, setLastColor, setAlpha, setStrokeType } from '@/scripts/state';
+import { i18n } from '@/scripts/data';
 
 export function updateSelectedBounds(customData: any = null) {
     const el = document.getElementById('selectedBounds');
@@ -23,8 +24,8 @@ export function updateSelectedBounds(customData: any = null) {
 
     // Bounding box only exists in transform mode
     el.classList.remove('no-handles');
-    el.style.border = `${1 / zoom}px dashed var(--primary)`;
-    el.style.background = 'rgba(99, 102, 241, 0.02)'; // Subtle area tint
+    el.style.border = `${1 / zoom}px dashed var(--accent-text)`;
+    el.style.background = 'transparent';
     el.style.opacity = '1';
     el.style.pointerEvents = 'auto';
 
@@ -117,9 +118,9 @@ export function updateTransformPanelState() {
         (el as HTMLButtonElement | HTMLInputElement).disabled = !hasSelection;
     });
 
-    // Add a visual visual hint for the disabled state
-    transformPanel.style.opacity = hasSelection ? '1' : '0.4';
-    transformPanel.style.pointerEvents = hasSelection ? 'auto' : 'none';
+    // Explain why the controls are off instead of only dimming them
+    transformPanel.classList.toggle('is-disabled', !hasSelection);
+    document.getElementById('transformHint')?.classList.toggle('hidden', hasSelection);
 }
 
 export function updateSelectionInfo() {
@@ -128,7 +129,7 @@ export function updateSelectionInfo() {
 
     const count = State.selectedStrokeIndices.length;
     if (count > 0) {
-        el.innerText = `Trazos Seleccionados: ${count}`;
+        el.innerText = `${i18n[State.currentLang].selectedStrokes}: ${count}`;
         el.style.display = 'block';
     } else {
         el.style.display = 'none';

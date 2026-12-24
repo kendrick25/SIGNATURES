@@ -1,13 +1,14 @@
 import {
     State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, setThickness, setLastColor,
     sctx, selectionCanvas, setStrokeType, ratio, setClipboardStrokes, canvas, container, colorLayer, CANVAS_MARGIN,
-    setUniform, setSmoothing, setColorQuality, ctx, setWorkspaceActive, setExportClipOutOfBounds,
+    setUniform, setSmoothing, setColorQuality, ctx, setExportClipOutOfBounds,
     exportClipOutOfBounds,
     currentCanvasBorderStyle, currentCanvasBorderColor, borderOpacity, currentRadiusUnit
 } from '@/scripts/state';
 import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { i18n, createIcons } from '@/scripts/data';
 import { updateExportDpi, updateExportQuality } from '@/scripts/main';
+import { openDialog } from '@/scripts/dialog';
 import { AdvancedStrokeRenderer } from '@/scripts/advanced-renderer';
 
 export function updateHintVisibility(forceHide = false) {
@@ -391,6 +392,22 @@ function applyAlpha(color: string, alpha: number) {
     return color;
 }
 
+const DEFAULT_INK = { dark: '#ffffff', light: '#000000' };
+let inkChosen = false;
+export const markInkChosen = () => { inkChosen = true; };
+
+/** Keeps the starting ink visible on the sheet of each theme, until a colour is chosen. */
+export function syncDefaultInk() {
+    if (inkChosen) return;
+    const ink = document.body.classList.contains('light-mode') ? DEFAULT_INK.light : DEFAULT_INK.dark;
+    setLastColor(ink);
+    signaturePad.penColor = hexToRgba(ink, State.currentAlpha);
+    document.querySelectorAll<HTMLElement>('#colorPicker .color-dot').forEach(dot => {
+        dot.classList.toggle('active', dot.dataset.color?.toLowerCase() === ink);
+    });
+    updateStrokePreview();
+}
+
 export function applyColor(colorHex: string) {
     if (!colorHex) return;
     setLastColor(colorHex);
@@ -433,6 +450,7 @@ export function drawSelectionHighlights(customData: any = null) {
     sctx.lineJoin = 'round';
 
     const zoomScale = State.workspaceScale;
+    const haloColor = getComputedStyle(document.body).getPropertyValue('--accent-text');
 
     State.selectedStrokeIndices.forEach(idx => {
         const stroke = data[idx];
@@ -459,10 +477,12 @@ export function drawSelectionHighlights(customData: any = null) {
 
         // Outer Glow/Halo
         const haloWidth = stroke.maxWidth + (12 / zoomScale);
-        sctx.strokeStyle = 'rgba(99, 102, 241, 0.45)';
+        sctx.strokeStyle = haloColor;
+        sctx.globalAlpha = 0.45;
         sctx.lineWidth = haloWidth;
         sctx.lineCap = 'round';
         sctx.stroke();
+        sctx.globalAlpha = 1;
     });
 }
 
@@ -536,22 +556,27 @@ export function updateStrokePreview() {
 
 // --- Export & Toast Logic from original canvas.js ---
 
-export function showToast(message: string, color = "#10b981") {
+export type ToastTone = 'success' | 'info' | 'warning' | 'error';
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function showToast(message: string, tone: ToastTone = 'success') {
     const toast = document.getElementById('toast');
     if (!toast) return;
     toast.textContent = message;
-    toast.style.background = color;
+    toast.dataset.tone = tone;
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 3000);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 3000);
 }
 
 function getExportCanvas() {
     if (!canvas || !container) return canvas || document.createElement('canvas');
 
     // 1. Core State & Dimensions
-    const rect = container.getBoundingClientRect();
-    const baseW = rect.width || container.clientWidth || 836;
-    const baseH = rect.height || container.clientHeight || 400;
+    // Layout size, not the on-screen one: stroke points live in sheet units, so zoom must not matter
+    const baseW = container.offsetWidth || 836;
+    const baseH = container.offsetHeight || 400;
     const margin = State.exportMargin || 0;
     const extraScale = State.exportScale || 1;
 
@@ -698,7 +723,7 @@ function getExportCanvas() {
 
 export function downloadPng() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     const exportCanvas = getExportCanvas();
@@ -714,9 +739,9 @@ export function getExportSvg(): string {
     if (!signaturePad || !container) return "";
 
     // 1. Core State & Initial Dimensions
-    const rect = container.getBoundingClientRect();
-    const baseW = rect.width || container.clientWidth || 836;
-    const baseH = rect.height || container.clientHeight || 400;
+    // Layout size, not the on-screen one: stroke points live in sheet units, so zoom must not matter
+    const baseW = container.offsetWidth || 836;
+    const baseH = container.offsetHeight || 400;
     const extraScale = State.exportScale || 1;
     const margin = State.exportMargin || 0;
 
@@ -866,7 +891,7 @@ export function getExportSvg(): string {
 
 export function downloadJpg() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     const exportCanvas = getExportCanvas();
@@ -880,7 +905,7 @@ export function downloadJpg() {
 
 export function downloadWebp() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     const exportCanvas = getExportCanvas();
@@ -894,7 +919,7 @@ export function downloadWebp() {
 
 export async function copyJpgBase64() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -904,13 +929,13 @@ export async function copyJpgBase64() {
         showToast(i18n[State.currentLang as keyof typeof i18n].toastJpgCopied);
     } catch (err) {
         console.error(err);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, 'error');
     }
 }
 
 export async function copyWebpBase64() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -920,13 +945,13 @@ export async function copyWebpBase64() {
         showToast(i18n[State.currentLang as keyof typeof i18n].toastWebpCopied);
     } catch (err) {
         console.error(err);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, 'error');
     }
 }
 
 export function downloadSvg() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
 
@@ -1013,7 +1038,7 @@ function encodeBMP(canvas: HTMLCanvasElement): Blob {
 
 export function downloadBmp() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -1041,7 +1066,7 @@ export function downloadBmp() {
         showToast("Descargado como BMP");
     } catch (e) {
         console.error(e);
-        showToast("Error exportando BMP", "#ef4444");
+        showToast("Error exportando BMP", 'error');
     }
 }
 
@@ -1181,7 +1206,7 @@ function encodeTIFF(canvas: HTMLCanvasElement): Blob {
 
 export function downloadTiff() {
     if (signaturePad.isEmpty()) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -1196,13 +1221,13 @@ export function downloadTiff() {
         showToast("Descargado como TIFF");
     } catch (e) {
         console.error(e);
-        showToast("Error exportando TIFF", "#ef4444");
+        showToast("Error exportando TIFF", 'error');
     }
 }
 
 export function triggerExport() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     openExportModal();
@@ -1212,31 +1237,12 @@ function openExportModal() {
     const modal = document.getElementById('exportModal');
     if (!modal) return;
 
-    modal.classList.remove('hidden');
-    setWorkspaceActive(false);
+    openDialog('exportModal');
 
     // Default Enable "Clip Out Of Bounds" on open
     setExportClipOutOfBounds(true);
     const clipToggle = document.getElementById('modalClipToggle') as HTMLInputElement;
     if (clipToggle) clipToggle.checked = true;
-
-    // Get modal sections for progressive loading
-    const previewBox = modal.querySelector('.export-preview-box') as HTMLElement;
-    const formatGroup = modal.querySelector('#modalFormatSelector')?.closest('.panel-input-group') as HTMLElement;
-    const actionGroup = modal.querySelector('#modalActionSelector')?.closest('.panel-input-group') as HTMLElement;
-    const qualityGroup = document.getElementById('modalQualityGroup');
-    const dpiGroup = document.getElementById('modalDpiGroup');
-    const clipGroup = document.getElementById('modalClipToggle')?.closest('.panel-input-group') as HTMLElement;
-    const exportActions = modal.querySelector('.export-actions') as HTMLElement;
-
-    // Hide all sections initially
-    if (previewBox) previewBox.style.opacity = '0';
-    if (formatGroup) formatGroup.style.opacity = '0';
-    if (actionGroup) actionGroup.style.opacity = '0';
-    if (qualityGroup) qualityGroup.style.opacity = '0';
-    if (dpiGroup) dpiGroup.style.opacity = '0';
-    if (clipGroup) clipGroup.style.opacity = '0';
-    if (exportActions) exportActions.style.opacity = '0';
 
     // Sync modal buttons with current state
     document.querySelectorAll('#modalFormatSelector .preset-btn').forEach(btn => {
@@ -1250,56 +1256,6 @@ function openExportModal() {
     updateExportQuality(State.exportQuality * 100);
     updateExportDpi(State.exportDpi);
     updateExportPreview();
-
-    // Progressive loading with animations
-    setTimeout(() => {
-        if (previewBox) {
-            previewBox.style.transition = 'opacity 0.3s ease-in';
-            previewBox.style.opacity = '1';
-        }
-    }, 50);
-
-    setTimeout(() => {
-        if (formatGroup) {
-            formatGroup.style.transition = 'opacity 0.2s ease-in';
-            formatGroup.style.opacity = '1';
-        }
-    }, 150);
-
-    setTimeout(() => {
-        if (actionGroup) {
-            actionGroup.style.transition = 'opacity 0.2s ease-in';
-            actionGroup.style.opacity = '1';
-        }
-    }, 250);
-
-    setTimeout(() => {
-        if (qualityGroup) {
-            qualityGroup.style.transition = 'opacity 0.2s ease-in';
-            qualityGroup.style.opacity = '1';
-        }
-    }, 350);
-
-    setTimeout(() => {
-        if (dpiGroup) {
-            dpiGroup.style.transition = 'opacity 0.2s ease-in';
-            dpiGroup.style.opacity = '1';
-        }
-    }, 450);
-
-    setTimeout(() => {
-        if (clipGroup) {
-            clipGroup.style.transition = 'opacity 0.2s ease-in';
-            clipGroup.style.opacity = '1';
-        }
-    }, 550);
-
-    setTimeout(() => {
-        if (exportActions) {
-            exportActions.style.transition = 'opacity 0.2s ease-in';
-            exportActions.style.opacity = '1';
-        }
-    }, 650);
 }
 
 export function updateModalContext() {
@@ -1315,9 +1271,8 @@ export function updateModalContext() {
     const base64TextArea = document.getElementById('base64TextArea') as HTMLTextAreaElement;
     if (base64Group && base64TextArea) {
         const isBase64 = (action === 'base64');
-        base64Group.style.opacity = isBase64 ? '1' : '0.5';
+        base64Group.classList.toggle('hidden', !isBase64);
         base64TextArea.disabled = !isBase64;
-        base64TextArea.style.cursor = isBase64 ? 'text' : 'not-allowed';
     }
 
     const finalBtnText = document.getElementById('finalBtnText');
@@ -1339,7 +1294,7 @@ export function updateExportPreview() {
     const formatEl = document.getElementById('previewFormat');
 
     const exportCanvas = getExportCanvas();
-    if (dimEl) dimEl.textContent = `${Math.round(exportCanvas.width)} x ${Math.round(exportCanvas.height)} PX`;
+    if (dimEl) dimEl.textContent = `${Math.round(exportCanvas.width)} × ${Math.round(exportCanvas.height)} px`;
     if (formatEl) formatEl.textContent = format;
 
     container.innerHTML = '';
@@ -1372,7 +1327,7 @@ export function updateExportPreview() {
 
 export async function copyPngToClipboard() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -1386,13 +1341,13 @@ export async function copyPngToClipboard() {
         showToast(i18n[State.currentLang as keyof typeof i18n].toastPngCopied);
     } catch (err) {
         console.error(err);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, 'error');
     }
 }
 
 export async function copyPngBase64() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -1402,13 +1357,13 @@ export async function copyPngBase64() {
         showToast(i18n[State.currentLang as keyof typeof i18n].toastPngCopied);
     } catch (err) {
         console.error(err);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, 'error');
     }
 }
 
 export async function copySvgBase64() {
     if (!signaturePad || signaturePad.toData().length === 0) {
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastSignFirst, 'error');
         return;
     }
     try {
@@ -1418,7 +1373,7 @@ export async function copySvgBase64() {
         showToast(i18n[State.currentLang as keyof typeof i18n].toastSvgCopied);
     } catch (err) {
         console.error(err);
-        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, "#ef4444");
+        showToast(i18n[State.currentLang as keyof typeof i18n].toastError, 'error');
     }
 }
 export function copySelection() {
@@ -1426,7 +1381,7 @@ export function copySelection() {
     const data = signaturePad.toData();
     const strokes = State.selectedStrokeIndices.map(idx => JSON.parse(JSON.stringify(data[idx])));
     setClipboardStrokes(strokes);
-    showToast(i18n[State.currentLang as keyof typeof i18n].toastStrokesCopied, "#6366f1");
+    showToast(i18n[State.currentLang as keyof typeof i18n].toastStrokesCopied, 'info');
 }
 
 export function pasteSelection() {
@@ -1455,7 +1410,7 @@ export function pasteSelection() {
     updateSelectionInfo();
     updateHintVisibility();
 
-    showToast(i18n[State.currentLang as keyof typeof i18n].toastStrokesPasted, "#6366f1");
+    showToast(i18n[State.currentLang as keyof typeof i18n].toastStrokesPasted, 'info');
 }
 
 export function deleteSelection() {

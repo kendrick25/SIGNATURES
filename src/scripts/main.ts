@@ -7,12 +7,12 @@ import {
     workspace, selectionBox,
     sidePanel, lastBaseColor, setAlpha,
     container, canvas, selectionCanvas, colorLayer, setWorkspaceScale, customColors,
-    favoriteColors, setFavoriteColors, setExportQuality, setExportDpi, setExportFormat, setExportAction, setExportClipOutOfBounds, setViewClipOutOfBounds, setShowGrid, setExportScale, setExportMargin, setExportPreset, CANVAS_MARGIN, setWorkspaceActive,
+    favoriteColors, setFavoriteColors, setExportQuality, setExportDpi, setExportFormat, setExportAction, setExportClipOutOfBounds, setViewClipOutOfBounds, setShowGrid, setExportScale, setExportMargin, setExportPreset, CANVAS_MARGIN,
     setCanvasBorderStyle, setCanvasBorderColor, setBorderOpacity, setBgOpacity, setRadiusUnit, setBorderOffset
 } from '@/scripts/state';
 import {
     saveState, undo, redo, updateThickness, applyStrokeType,
-    applyColor, drawSelectionHighlights, updateStrokeStyles,
+    applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
     updateStrokePreview, downloadPng, downloadSvg, copyPngToClipboard,
     copySelection, pasteSelection, deleteSelection,
     rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData, copyPngBase64, copySvgBase64,
@@ -21,11 +21,12 @@ import {
 } from '@/scripts/canvas';
 import {
     updateWorkspaceTransform, syncSizeValues,
-    recenterCanvas, resizeCanvas, autoAdjustCanvas
+    recenterCanvas, resizeCanvas, autoAdjustCanvas, fitSheetToViewport
 } from '@/scripts/workspace';
 import { renderUIComponents, updateGlobalReferences, createIcons, updateLanguage, i18n } from '@/scripts/data';
 import { updateSelectedBounds, getSelectedDataBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { pageRouter } from '@/scripts/router';
+import { closeDialog, initDialogKeyboard, openDialog } from '@/scripts/dialog';
 
 
 
@@ -50,6 +51,7 @@ export function initAppLogic() {
 
     (window as any).currentMode = 'draw';
     setMode('draw');
+    fitSheetToViewport();
     recenterCanvas();
     updateTransformPanelState();
     updateSelectionInfo();
@@ -110,7 +112,9 @@ function setMode(mode: string) {
     (window as any).currentMode = mode;
 
     document.querySelectorAll('#modeToggle .preset-btn').forEach(btn => {
-        (btn as HTMLElement).classList.toggle('active', (btn as HTMLElement).dataset.mode === mode);
+        const isActive = (btn as HTMLElement).dataset.mode === mode;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', String(isActive));
     });
 
     if (mode === 'draw') {
@@ -154,6 +158,8 @@ function setupContinuousClick(btnId: string, action: () => void) {
     window.addEventListener('mouseup', stop);
     window.addEventListener('touchend', stop);
     btn.addEventListener('mouseleave', stop);
+    // Keyboard activation: Enter and Space fire a click without a pointer (detail 0)
+    btn.addEventListener('click', (e) => { if (e.detail === 0) action(); });
 }
 
 function setupScrubbing(areaId: string, getValue: () => number, setValue: (v: number) => void, step = 1) {
@@ -278,71 +284,19 @@ function attachEventListeners() {
     });
 
 
-    document.getElementById('workspaceToggle')?.addEventListener('click', () => {
-        sidePanel.classList.toggle('minimized');
-        const isMinimized = sidePanel.classList.contains('minimized');
-        document.body.classList.toggle('panel-minimized', isMinimized);
+    document.getElementById('workspaceToggle')?.addEventListener('click', toggleSidePanel);
 
-        // Ensure visibility
-        if (!isMinimized) {
-            sidePanel.style.display = 'flex';
-
-            // Progressive loading of panel sections
-            const groupStroke = document.getElementById('groupStroke');
-            const groupTransform = document.getElementById('groupTransform');
-            const groupCanvas = document.getElementById('groupCanvas');
-
-            // Hide all sections initially
-            if (groupStroke) groupStroke.style.display = 'none';
-            if (groupTransform) groupTransform.style.display = 'none';
-            if (groupCanvas) groupCanvas.style.display = 'none';
-
-            requestAnimationFrame(() => {
-                sidePanel.style.opacity = '1';
-                sidePanel.style.transform = sidePanel.classList.contains('docked') ? 'none' : 'translateX(0)';
-                updateWorkspaceLayout();
-
-                // Load sections progressively
-                setTimeout(() => {
-                    if (groupStroke) {
-                        groupStroke.style.display = 'block';
-                        groupStroke.style.opacity = '0';
-                        requestAnimationFrame(() => {
-                            groupStroke.style.transition = 'opacity 0.2s ease-in';
-                            groupStroke.style.opacity = '1';
-                        });
-                    }
-                }, 50);
-
-                setTimeout(() => {
-                    if (groupTransform) {
-                        groupTransform.style.display = 'block';
-                        groupTransform.style.opacity = '0';
-                        requestAnimationFrame(() => {
-                            groupTransform.style.transition = 'opacity 0.2s ease-in';
-                            groupTransform.style.opacity = '1';
-                        });
-                    }
-                }, 150);
-
-                setTimeout(() => {
-                    if (groupCanvas) {
-                        groupCanvas.style.display = 'block';
-                        groupCanvas.style.opacity = '0';
-                        requestAnimationFrame(() => {
-                            groupCanvas.style.transition = 'opacity 0.2s ease-in';
-                            groupCanvas.style.opacity = '1';
-                        });
-                    }
-                }, 250);
-            });
-        } else {
-            updateWorkspaceLayout();
-        }
+    // Delegated: the settings menu is rendered again on language and colour changes
+    document.addEventListener('change', (e) => {
+        const target = e.target as HTMLInputElement;
+        if (target.id !== 'darkModeToggle') return;
+        document.body.classList.toggle('dark-mode', target.checked);
+        document.body.classList.toggle('light-mode', !target.checked);
+        syncDefaultInk();
+        drawSelectionHighlights();
     });
 
-
-
+    initDialogKeyboard();
     attachControlListeners();
 
     window.addEventListener('beforeunload', (e) => {
@@ -383,6 +337,7 @@ function attachDynamicListeners() {
             const color = colorDot.getAttribute('data-color')!;
 
             if (picker.id === 'colorPicker') {
+                markInkChosen();
                 applyColor(color);
             } else if (picker.id === 'canvasBgPicker') {
                 if (container) {
@@ -420,7 +375,6 @@ function attachDynamicListeners() {
             renderUIComponents();
             updateGlobalReferences();
             createIcons();
-            attachControlListeners();
         }
 
         const borderTypeBtn = target.closest('#borderTypePresets .preset-btn') as HTMLElement;
@@ -486,16 +440,14 @@ function attachDynamicListeners() {
         }
 
         if (target.closest('#closeExportModal')) {
-            document.getElementById('exportModal')?.classList.add('hidden');
-            setWorkspaceActive(true);
+            closeDialog('exportModal');
         }
 
         if (target.closest('#finalExportBtn')) {
             const format = State.exportFormat;
             const action = State.exportAction;
 
-            document.getElementById('exportModal')?.classList.add('hidden');
-            setWorkspaceActive(true);
+            closeDialog('exportModal');
 
             if (action === 'download') {
                 if (format === 'PNG') downloadPng();
@@ -509,13 +461,13 @@ function attachDynamicListeners() {
                 else if (format === 'SVG') copySvgBase64(); // SVG copy usually base64 text or blob
                 else if (format === 'JPG') copyJpgBase64();
                 else if (format === 'WEBP') copyWebpBase64();
-                else showToast("Función 'Copiar' no disponible para " + format, "#f59e0b");
+                else showToast("Función 'Copiar' no disponible para " + format, 'warning');
             } else if (action === 'base64') {
                 if (format === 'PNG') copyPngBase64();
                 else if (format === 'SVG') copySvgBase64();
                 else if (format === 'JPG') copyJpgBase64();
                 else if (format === 'WEBP') copyWebpBase64();
-                else showToast("Base64 no disponible para " + format, "#f59e0b");
+                else showToast("Base64 no disponible para " + format, 'warning');
             }
         }
 
@@ -541,10 +493,10 @@ function attachDynamicListeners() {
         if (fullscreenBtn) {
             if (!document.fullscreenElement) {
                 document.documentElement.requestFullscreen();
-                fullscreenBtn.innerHTML = '<i data-lucide="minimize" size="16"></i>';
+                fullscreenBtn.innerHTML = '<i data-lucide="minimize"></i>';
             } else {
                 if (document.exitFullscreen) document.exitFullscreen();
-                fullscreenBtn.innerHTML = '<i data-lucide="maximize" size="16"></i>';
+                fullscreenBtn.innerHTML = '<i data-lucide="maximize"></i>';
             }
             createIcons();
         }
@@ -552,13 +504,33 @@ function attachDynamicListeners() {
         const settingsToggle = target.closest('#settingsToggle');
         if (settingsToggle) {
             const dropdown = document.getElementById('settingsMenu');
-            if (dropdown) dropdown.classList.toggle('active');
+            const isOpen = dropdown?.classList.toggle('active') ?? false;
+            settingsToggle.setAttribute('aria-expanded', String(isOpen));
         } else if (!target.closest('#settingsMenu') && !target.closest('.color-picker')) {
             // Close settings if clicking outside
-            const dropdown = document.getElementById('settingsMenu');
-            if (dropdown) dropdown.classList.remove('active');
+            closeSettingsMenu();
         }
     });
+}
+
+function closeSettingsMenu() {
+    document.getElementById('settingsMenu')?.classList.remove('active');
+    document.getElementById('settingsToggle')?.setAttribute('aria-expanded', 'false');
+}
+
+function toggleSidePanel() {
+    if (!sidePanel) return;
+    const widthBefore = workspace?.clientWidth ?? 0;
+
+    const isMinimized = sidePanel.classList.toggle('minimized');
+    document.body.classList.toggle('panel-minimized', isMinimized);
+    document.getElementById('workspaceToggle')?.setAttribute('aria-expanded', String(!isMinimized));
+    updateWorkspaceLayout();
+
+    // Keep the same point of the sheet centred in the space left by the panel
+    workspacePan.x += ((workspace?.clientWidth ?? 0) - widthBefore) / 2;
+    updateWorkspaceTransform();
+    updateStrokePreview();
 }
 
 function attachControlListeners() {
@@ -753,11 +725,6 @@ function attachControlListeners() {
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         });
     }
-
-    document.getElementById('darkModeToggle')?.addEventListener('change', (e: any) => {
-        document.body.classList.toggle('dark-mode', e.target.checked);
-        document.body.classList.toggle('light-mode', !e.target.checked);
-    });
 
     document.getElementById('modalQualitySlider')?.addEventListener('input', (e: any) => updateExportQuality(e.target.value));
 
@@ -1133,22 +1100,20 @@ function makeDraggable(windowId: string) {
 
 let refreshAdvancedPicker: (() => void) | null = null;
 function initAdvancedPicker() {
-    const picker = document.getElementById('advancedColorPicker');
     const closeBtn = document.getElementById('closeAdvancedPicker');
     const addFavBtn = document.getElementById('addFavoriteBtn');
 
     makeDraggable('advancedColorPicker');
 
     closeBtn?.addEventListener('click', () => {
-        picker?.classList.add('hidden');
-        setWorkspaceActive(true);
+        closeDialog('advancedColorPicker');
     });
 
     addFavBtn?.addEventListener('click', () => {
         const color = hexInput.value.toUpperCase();
         if (!favoriteColors.includes(color)) {
             if (favoriteColors.length >= 4) {
-                showToast(i18n[currentLang as keyof typeof i18n].toastMaxFavorites, "#f59e0b");
+                showToast(i18n[currentLang as keyof typeof i18n].toastMaxFavorites, 'warning');
                 return;
             }
             setFavoriteColors([...favoriteColors, color]);
@@ -1232,8 +1197,7 @@ function initAdvancedPicker() {
     applyBtn?.addEventListener('click', () => {
         const color = hexInput.value;
         applySelectedColor(color);
-        picker?.classList.add('hidden');
-        setWorkspaceActive(true);
+        closeDialog('advancedColorPicker');
     });
 
     refreshAdvancedPicker = updateFromHSB;
@@ -1247,15 +1211,15 @@ function renderAdvancedFavorites() {
 
     container.innerHTML = favoriteColors.map((color, index) => `
         <div class="fav-item" data-index="${index}">
-            <div class="fav-dot" style="background: ${color};" data-color="${color}"></div>
+            <button type="button" class="fav-dot" style="background: ${color};" data-color="${color}" aria-label="${color}"></button>
             <div class="fav-controls">
-                <button class="fav-action move-left" title="Mover izquierda">
+                <button type="button" class="fav-action move-left" title="Mover izquierda" aria-label="Mover izquierda">
                     <i data-lucide="chevron-left"></i>
                 </button>
-                <button class="fav-action remove-fav" title="Eliminar">
+                <button type="button" class="fav-action remove-fav" title="Eliminar" aria-label="Eliminar">
                     <i data-lucide="x"></i>
                 </button>
-                <button class="fav-action move-right" title="Mover derecha">
+                <button type="button" class="fav-action move-right" title="Mover derecha" aria-label="Mover derecha">
                     <i data-lucide="chevron-right"></i>
                 </button>
             </div>
@@ -1364,8 +1328,7 @@ function openAdvancedPicker() {
         if (refreshAdvancedPicker) refreshAdvancedPicker();
     }
 
-    document.getElementById('advancedColorPicker')?.classList.remove('hidden');
-    setWorkspaceActive(false);
+    openDialog('advancedColorPicker');
     updateCursorPosition();
 }
 
@@ -1388,6 +1351,7 @@ function applySelectedColor(color: string) {
     }
 
     if (activePickerId === 'colorPicker') {
+        markInkChosen();
         applyColor(color);
     } else if (activePickerId === 'canvasBgPicker') {
         if (container) {
@@ -1805,11 +1769,8 @@ function handleKeyDown(e: KeyboardEvent) {
     if (ctrl && key === 'v') { e.preventDefault(); pasteSelection(); }
     if ((key === 'delete' || key === 'backspace') && State.selectedStrokeIndices.length > 0) { e.preventDefault(); deleteSelection(); }
     if (key === 'p') setMode('draw'); if (key === 'v') setMode('select'); if (key === 't') setMode('transform'); if (key === 'h') setMode('pan');
-    if (key === 'm') {
-        sidePanel?.classList.toggle('minimized');
-        document.body.classList.toggle('panel-minimized', sidePanel?.classList.contains('minimized'));
-        updateWorkspaceLayout();
-    }
+    if (key === 'm' && !ctrl) toggleSidePanel();
+    if (key === 'escape') closeSettingsMenu();
 }
 
 function findStrokesInArea(x1: number, y1: number, x2: number, y2: number, shift: boolean, ctrl: boolean) {
