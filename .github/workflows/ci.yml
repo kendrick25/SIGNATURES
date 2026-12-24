@@ -1,26 +1,55 @@
 name: CI
 
-# 1. Compila el proyecto en cada push y pull request hacia RAMA_1_MAILTO.
-# 2. En un push, si compila, integra ese mismo commit en DEVELOP, RAMA_2_YERKEN y main.
+# RAMA_1_MAILTO y RAMA_2_YERKEN son las ramas de trabajo. En cada push a una de ellas:
+#
+# 1. Se une con main, solo en la ejecución, y se compila el resultado.
+# 2. Si compila, el commit se integra en las otras tres ramas, main incluida.
 #
 # Es todo o nada: si la compilación falla, hay un conflicto o GitHub rechaza una
 # rama, no se actualiza ninguna. Nunca fuerza la integración.
+# Los push de este workflow no lo vuelven a lanzar, así que no hay bucles.
 
 on:
   push:
-    branches: [RAMA_1_MAILTO]
+    branches: [RAMA_1_MAILTO, RAMA_2_YERKEN]
   pull_request:
-    branches: [RAMA_1_MAILTO]
+    branches: [RAMA_1_MAILTO, RAMA_2_YERKEN]
 
 permissions:
   contents: read
+
+# Los push van de uno en uno y ninguno se descarta mientras espera.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'propagar-ramas' || github.ref }}
+  queue: max
 
 jobs:
   build:
     name: Compilar
     runs-on: ubuntu-latest
+    outputs:
+      main: ${{ steps.main.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Unir con main
+        id: main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git merge --no-edit origin/main; then
+            echo "::error::$GITHUB_REF_NAME tiene conflictos con main. No se actualizó ninguna rama. Ejecuta 'git pull origin main', resuélvelos y vuelve a subir."
+            exit 1
+          fi
+
+          echo "sha=$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
@@ -38,9 +67,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    concurrency:
-      group: propagar-ramas
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,15 +74,23 @@ jobs:
 
       - name: Integrar el commit validado
         env:
-          TARGETS: DEVELOP RAMA_2_YERKEN main
+          BRANCHES: DEVELOP RAMA_1_MAILTO RAMA_2_YERKEN main
+          VALIDATED_MAIN: ${{ needs.build.outputs.main }}
         run: |
           set -euo pipefail
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          if [ "$(git rev-parse origin/main)" != "$VALIDATED_MAIN" ]; then
+            echo "::error::main cambió durante la compilación. No se actualizó ninguna rama. Vuelve a lanzar todos los jobs."
+            exit 1
+          fi
+
           refs=()
-          for target in $TARGETS; do
+          for target in $BRANCHES; do
+            if [ "$target" = "$GITHUB_REF_NAME" ]; then continue; fi
+
             git checkout --quiet --detach "origin/$target"
 
             if git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
@@ -64,8 +98,8 @@ jobs:
               continue
             fi
 
-            if ! git merge "$GITHUB_SHA" -m "chore(ci): integrar RAMA_1_MAILTO en $target"; then
-              echo "::error::Conflicto al integrar RAMA_1_MAILTO en $target. No se actualizó ninguna rama."
+            if ! git merge "$GITHUB_SHA" -m "chore(ci): integrar $GITHUB_REF_NAME en $target"; then
+              echo "::error::Conflicto al integrar $GITHUB_REF_NAME en $target. No se actualizó ninguna rama. Ejecuta 'git pull origin $target' en $GITHUB_REF_NAME, resuélvelo y vuelve a subir."
               exit 1
             fi
 
@@ -77,4 +111,7 @@ jobs:
             exit 0
           fi
 
-          git push --atomic origin "${refs[@]}"
+          if ! git push --atomic origin "${refs[@]}"; then
+            echo "::error::Alguna rama cambió mientras tanto o está protegida. No se actualizó ninguna. Vuelve a lanzar todos los jobs."
+            exit 1
+          fi
