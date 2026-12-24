@@ -101,16 +101,13 @@ export class PageRouter {
         // Update navbar buttons - remove active from all
         document.querySelectorAll('.navbar-page-btn').forEach(btn => {
             btn.classList.remove('active');
+            btn.removeAttribute('aria-current');
         });
 
         // Add active to current page button
-        if (page === 'converter') {
-            const btn = document.getElementById('converterButton');
-            if (btn) btn.classList.add('active');
-        } else {
-            const btn = document.getElementById('workspaceButton');
-            if (btn) btn.classList.add('active');
-        }
+        const activeBtn = document.getElementById(page === 'converter' ? 'converterButton' : 'workspaceButton');
+        activeBtn?.classList.add('active');
+        activeBtn?.setAttribute('aria-current', 'page');
 
         // Hide controls header in converter page
         const controlsHeader = document.querySelector('.controls-header') as HTMLElement;

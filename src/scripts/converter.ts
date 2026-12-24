@@ -132,6 +132,8 @@ export class ImageConverter {
         if (!uploadArea || !imageInput) return;
 
         uploadArea.addEventListener('click', () => imageInput.click());
+        // The input is focusable; do not reopen the picker when the click comes from it
+        imageInput.addEventListener('click', (e) => e.stopPropagation());
 
         imageInput.addEventListener('change', (e) => {
             const input = e.target as HTMLInputElement;
@@ -874,7 +876,7 @@ export class ImageConverter {
 
         if (this.selectedImages.length === 0) {
             this.selectedImageIndices.clear();
-            miniGallery.innerHTML = '<p class="empty-gallery" id="emptyGallery" data-i18n="noImages">No hay imágenes seleccionadas</p>';
+            miniGallery.innerHTML = '<p class="empty-gallery" id="emptyGallery" data-i18n="noImages">Aún no hay imágenes. Cárgalas en el paso 1.</p>';
             this.updateAddConversionButton();
             this.updateWatermarkPreviewOptions();
             return;
@@ -887,7 +889,7 @@ export class ImageConverter {
             <div class="gallery-controls-bar">
                 <div class="gallery-select-all">
                     <label class="gallery-check-label">
-                        <input type="checkbox" id="gallerySelectAll" class="styled-checkbox" ${allChecked ? 'checked' : ''}>
+                        <input type="checkbox" id="gallerySelectAll"  ${allChecked ? 'checked' : ''}>
                         <span>Seleccionar todo</span>
                     </label>
                 </div>
@@ -910,16 +912,16 @@ export class ImageConverter {
             return `
             <div class="gallery-item ${isChecked ? 'selected' : ''}">
                 <div class="gallery-item-check">
-                    <input type="checkbox" class="gallery-image-checkbox styled-checkbox" data-index="${idx}" ${isChecked ? 'checked' : ''}>
+                    <input type="checkbox" class="gallery-image-checkbox" aria-label="Seleccionar ${safeName}" data-index="${idx}" ${isChecked ? 'checked' : ''}>
                 </div>
-                <button class="btn-remove-overlay" data-index="${idx}" title="Eliminar">
+                <button type="button" class="btn-remove-overlay" data-index="${idx}" title="Eliminar" aria-label="Eliminar ${safeName}">
                     <i data-lucide="trash-2"></i>
                 </button>
-                <span class="gallery-source-badge">${badge}</span>
                 <img src="${img.preview}" alt="${safeName}">
+                <span class="gallery-source-badge">${badge}</span>
                 <div class="gallery-info">
                     <div class="gallery-name-section">
-                        <input type="text" class="gallery-name-input" data-index="${idx}" data-ext="${ext}" value="${safeBase}" placeholder="Nombre">
+                        <input type="text" class="gallery-name-input" data-index="${idx}" data-ext="${ext}" value="${safeBase}" placeholder="Nombre" aria-label="Nombre del archivo">
                         <span class="gallery-ext">${ext ? '.' + ext : ''}</span>
                     </div>
                 </div>
@@ -1217,6 +1219,7 @@ export class ImageConverter {
         const logoUploadArea = document.getElementById('wmLogoUploadArea');
         const logoInput = document.getElementById('wmLogoInput') as HTMLInputElement;
         logoUploadArea?.addEventListener('click', () => logoInput?.click());
+        logoInput?.addEventListener('click', (e) => e.stopPropagation());
         logoInput?.addEventListener('change', () => {
             const file = logoInput.files?.[0];
             if (!file) return;
@@ -1445,7 +1448,7 @@ export class ImageConverter {
             if (!this.verifyFile || !resultBox) return;
             extractBtn.disabled = true;
             resultBox.className = 'fp-verify-result';
-            resultBox.innerHTML = `<span class="fp-result-method">Analizando archivo...</span>`;
+            resultBox.innerHTML = `<span class="fp-result-method">Analizando archivo…</span>`;
 
             try {
                 const found = await extractFingerprintFromFile(this.verifyFile);
@@ -1564,7 +1567,7 @@ export class ImageConverter {
         // If no images are loaded, ensure BASE64 state is updated and exit
         if (this.selectedImages.length === 0) {
             this.updateBase64Availability();
-            listContainer.innerHTML = '<p class="no-images-hint">Selecciona imágenes primero</p>';
+            listContainer.innerHTML = '<p class="no-images-hint">Aún no hay imágenes. Cárgalas en el paso 1.</p>';
             return;
         }
 
@@ -1573,7 +1576,7 @@ export class ImageConverter {
         let html = `
             <div class="selection-header-all">
                 <label class="image-selection-item select-all-label">
-                    <input type="checkbox" id="selectAllImages" class="styled-checkbox" ${allChecked ? 'checked' : ''}>
+                    <input type="checkbox" id="selectAllImages"  ${allChecked ? 'checked' : ''}>
                     <span class="select-all-text">Seleccionar todo (${this.selectedImages.length})</span>
                 </label>
             </div>
@@ -1587,9 +1590,9 @@ export class ImageConverter {
             const isChecked = this.selectedImageIndices.has(idx);
             return `
             <label class="image-selection-item">
-                <input type="checkbox" class="image-checkbox styled-checkbox" data-index="${idx}" ${isChecked ? 'checked' : ''}>
-                <div class="input-group-row" style="display: flex; align-items: center; flex: 1; gap: 8px;">
-                    <input type="text" class="selection-name-input styled-input" data-index="${idx}" data-ext="${ext}" value="${safeBase}" style="flex: 1;">
+                <input type="checkbox" class="image-checkbox" data-index="${idx}" ${isChecked ? 'checked' : ''}>
+                <div class="input-group-row">
+                    <input type="text" class="selection-name-input styled-input" data-index="${idx}" data-ext="${ext}" value="${safeBase}" aria-label="Nombre del archivo">
                     <span class="selection-ext">${ext ? '.' + ext : ''}</span>
                 </div>
             </label>
@@ -1829,7 +1832,7 @@ export class ImageConverter {
         if (!conversionsList) return;
 
         if (this.conversionJobs.length === 0) {
-            conversionsList.innerHTML = '<p class="no-conversions">No hay conversiones planificadas</p>';
+            conversionsList.innerHTML = '<p class="no-conversions">La lista está vacía. Agrega conversiones desde el paso 5.</p>';
             (document.getElementById('btnDownload') as HTMLButtonElement).disabled = true;
             return;
         }
@@ -1837,11 +1840,8 @@ export class ImageConverter {
         const allSelected = this.conversionJobs.every(j => j.selected);
         const headerHtml = `
             <div class="conversions-header-selection">
-                <label class="custom-checkbox selection-checkbox">
-                    <input type="checkbox" id="selectAllConversions" ${allSelected ? 'checked' : ''}>
-                    <span class="checkmark"></span>
-                </label>
-                <span class="selection-text">Seleccionar todo (Planificadas)</span>
+                <label class="custom-checkbox"><input type="checkbox" id="selectAllConversions" aria-label="Seleccionar todo" ${allSelected ? 'checked' : ''}></label>
+                <span class="selection-text">Seleccionar todo</span>
             </div>
         `;
 
@@ -1861,16 +1861,13 @@ export class ImageConverter {
             return `
             <div class="conversion-item ${job.selected ? 'selected' : ''}">
                 <div class="conversion-item-header">
-                    <label class="custom-checkbox item-selection-checkbox">
-                        <input type="checkbox" class="job-checkbox" data-job-id="${job.id}" ${job.selected ? 'checked' : ''}>
-                        <span class="checkmark"></span>
-                    </label>
+                    <label class="custom-checkbox"><input type="checkbox" class="job-checkbox" aria-label="Incluir conversión a ${job.format}" data-job-id="${job.id}" ${job.selected ? 'checked' : ''}></label>
                     <span class="conversion-format">${job.format}</span>
                     <span class="conversion-count">${job.imageIndices.length} imagen(es)</span>
-                    <button class="btn-remove-conversion" data-job-id="${job.id}">✕</button>
+                    <button class="btn-remove-conversion" data-job-id="${job.id}" title="Quitar de la lista" aria-label="Quitar de la lista"><i data-lucide="x"></i></button>
                 </div>
                 <div class="conversion-item-images">
-                    ${job.imageIndices.map(idx => `<span>${this.selectedImages[idx]?.name || '—'}</span>`).join(', ')}
+                    ${job.imageIndices.map(idx => `<span>${this.selectedImages[idx]?.name || '—'}</span>`).join('')}
                 </div>
                 ${hasActiveWatermark(this.watermarkConfig) || (this.fingerprintConfig.enabled && this.fingerprintConfig.code.trim()) ? `
                 <div class="job-protection-badges">
@@ -1889,12 +1886,12 @@ export class ImageConverter {
                 ${!isBase64 && !isSVG && job.format !== 'PDF' ? `
                 <div class="conversion-item-dimensions">
                     <div class="dimension-input-group">
-                        <label>Ancho:</label>
-                        <input type="number" class="dimension-input width-input" data-job-id="${job.id}" value="${job.width || ''}" placeholder="Ancho">
+                        <label>Ancho</label>
+                        <input type="number" class="dimension-input width-input" aria-label="Ancho en píxeles" data-job-id="${job.id}" value="${job.width || ''}" placeholder="Ancho">
                     </div>
                     <div class="dimension-input-group">
-                        <label>Alto:</label>
-                        <input type="number" class="dimension-input height-input" data-job-id="${job.id}" value="${job.height || ''}" placeholder="Alto">
+                        <label>Alto</label>
+                        <input type="number" class="dimension-input height-input" aria-label="Alto en píxeles" data-job-id="${job.id}" value="${job.height || ''}" placeholder="Alto">
                     </div>
                     <span class="dimension-hint">px</span>
                 </div>
@@ -1903,8 +1900,8 @@ export class ImageConverter {
                 <div class="conversion-item-pdf-options">
                     <div class="pdf-options-row">
                         <div class="pdf-option-group">
-                            <label>Tamaño:</label>
-                            <select class="pdf-select page-size-select" data-job-id="${job.id}">
+                            <label>Tamaño</label>
+                            <select class="pdf-select page-size-select" aria-label="Tamaño de página" data-job-id="${job.id}">
                                 <option value="A4" ${job.pdfOptions.pageSize === 'A4' ? 'selected' : ''}>A4</option>
                                 <option value="Letter" ${job.pdfOptions.pageSize === 'Letter' ? 'selected' : ''}>Carta (Letter)</option>
                                 <option value="Legal" ${job.pdfOptions.pageSize === 'Legal' ? 'selected' : ''}>Legal</option>
@@ -1912,8 +1909,8 @@ export class ImageConverter {
                             </select>
                         </div>
                         <div class="pdf-option-group">
-                            <label>Margen:</label>
-                            <input type="number" class="pdf-input margin-input" data-job-id="${job.id}" value="${job.pdfOptions.margin}" min="0" max="100">
+                            <label>Margen</label>
+                            <input type="number" class="pdf-input margin-input" aria-label="Margen" data-job-id="${job.id}" value="${job.pdfOptions.margin}" min="0" max="100">
                         </div>
                     </div>
                     <div class="pdf-options-row wrap">
@@ -1941,11 +1938,11 @@ export class ImageConverter {
                     <div class="progress-bar-small">
                         <div class="progress-fill" style="width: ${job.progress || 0}%"></div>
                     </div>
-                    <span class="processing-text">Generando Base64... ${Math.round(job.progress || 0)}%</span>
+                    <span class="processing-text">Generando Base64… ${Math.round(job.progress || 0)}%</span>
                 </div>
                 ` : `
                 <div class="conversion-base64-area">
-                    <textarea class="inline-base64-textarea" readonly>${base64Content}</textarea>
+                    <textarea class="inline-base64-textarea" aria-label="Resultado en Base64" readonly>${base64Content}</textarea>
                     <button class="btn-copy-inline">
                         <i data-lucide="copy"></i> Copiar Base64
                     </button>
@@ -2062,7 +2059,7 @@ export class ImageConverter {
                 try {
                     await navigator.clipboard.writeText(base64Output);
                     const originalHTML = button.innerHTML;
-                    button.innerHTML = '<i data-lucide="check"></i> COPIADO';
+                    button.innerHTML = '<i data-lucide="check"></i> Copiado';
                     createIcons();
                     setTimeout(() => {
                         button.innerHTML = originalHTML;

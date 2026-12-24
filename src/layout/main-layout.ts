@@ -17,14 +17,14 @@ export function assembleFullLayout() {
                 ${ControlsHTML}
             </header>
 
-            <div class="main-content-area">
+            <main class="main-content-area">
                 <div class="app-main-layout">
                     ${PanelHTML}
                     ${WorkspaceHTML}
                 </div>
 
                 ${ConverterHTML}
-            </div>
+            </main>
         </div>
 
         ${OverlaysHTML}

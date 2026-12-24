@@ -54,11 +54,15 @@ El código estça organizado modularmente para facilitar su mantenimiento:
 │   │   ├── state.ts    # Store global (Estado de la app)
 │   │   ├── data.ts     # Configuración de UI, textos i18n y renderizado estático
 │   │   ├── ui_updates.ts # Sincronización reactiva entre Estado y UI
-│   │   └── workspace.ts # Gestión del lienzo, zoom, redimensionado y coordenadas
+│   │   ├── workspace.ts # Gestión del lienzo, zoom, redimensionado y coordenadas
+│   │   └── dialog.ts   # Apertura, cierre y teclado de las ventanas
+│   ├── layout/         # Plantillas HTML (campos reutilizables en shared/fields.ts)
 │   └── styles/         # Estilos SCSS
-│       ├── style.scss  # Estilos globales, variables y layout base
-│       ├── _panel.scss # Estilos específicos del panel de control
-│       └── _workspace.scss # Estilos del área de trabajo y herramientas
+│       ├── style.scss  # Punto de entrada, solo importa los parciales
+│       ├── _variables.scss # Tokens de diseño y temas
+│       ├── _base.scss, _controls.scss # Base y controles compartidos
+│       └── _header, _panel, _workspace, _windows, _converter, _splash # Una hoja por zona
+├── DESIGN.md           # Sistema de diseño
 └── dist/               # Resultado de la compilación (Generado por build)
 ```
 
