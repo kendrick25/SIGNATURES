@@ -25,6 +25,8 @@ export interface Stroke {
     strokeType?: string;
     /** Key of the picture, on the items that are an imported image. See `sheet-image.ts`. */
     image?: string;
+    /** Path commands (M, L, C, Z), on the items that are a filled shape. `points` holds their coordinates in order. */
+    outline?: string;
 }
 
 export interface Contour {
@@ -393,6 +395,7 @@ const inkWeights = (points: StrokePoint[], speeds: number[], hasPressure: boolea
 
 /** Closed contours, all with the same winding, to be filled together with the nonzero rule. */
 export function buildStrokeShape(stroke: Stroke, { fitted = true } = {}): Contour[] {
+    if (stroke.outline) return readOutline(stroke.outline, stroke.points);
     const points = stroke.points.filter((p, i, all) => i === 0 || distance(p, all[i - 1]) > 1e-6);
     if (points.length === 0) return [];
     if (points.length === 1) return [circle(points[0], stroke.maxWidth / 2)];
@@ -407,6 +410,17 @@ export function buildStrokeShape(stroke: Stroke, { fitted = true } = {}): Contou
     return cuts.slice(1).map((end, i) =>
         outline(points.slice(cuts[i], end + 1), halfWidths.slice(cuts[i], end + 1), tolerance)
     );
+}
+
+function readOutline(commands: string, points: Vec[]): Contour[] {
+    const contours: Contour[] = [];
+    let next = 0;
+    for (const command of commands) {
+        if (command === 'M') contours.push({ start: points[next++], segments: [] });
+        else if (command === 'L') contours[contours.length - 1].segments.push([points[next++]]);
+        else if (command === 'C') contours[contours.length - 1].segments.push([points[next++], points[next++], points[next++]]);
+    }
+    return contours;
 }
 
 function thicknessAt(stroke: Stroke, point: StrokePoint, position: number, total: number): number {

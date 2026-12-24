@@ -27,9 +27,9 @@ const form = `
 
     <div class="import-vector-fields hidden" id="importVectorFields">
         ${rangeField({ id: 'importSensitivitySlider', valueId: 'importSensitivityVal', label: 'Sensibilidad a la tinta', i18nKey: 'importSensitivity', min: 0, max: 100, step: 1, value: 50, display: '50%' })}
-        ${rangeField({ id: 'importCleanupSlider', valueId: 'importCleanupVal', label: 'Quitar manchas pequeñas', i18nKey: 'importCleanup', min: 0, max: 100, step: 1, value: 10, display: '10%' })}
+        ${rangeField({ id: 'importCleanupSlider', valueId: 'importCleanupVal', label: 'Quitar manchas pequeñas', i18nKey: 'importCleanup', min: 0, max: 100, step: 1, value: 5, display: '5%' })}
         <div class="panel-input-group">
-            <span class="panel-input-label" data-i18n="importInk">Color de los trazos</span>
+            <span class="panel-input-label" data-i18n="importInk">Color de las formas</span>
             <div class="export-action-selector" id="importInkSelector">
                 <button type="button" class="preset-btn active" data-import-ink="original" data-i18n="importInkOriginal" aria-pressed="true">El de la imagen</button>
                 <button type="button" class="preset-btn" data-import-ink="current" data-i18n="importInkCurrent" aria-pressed="false">El del panel</button>

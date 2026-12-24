@@ -26,7 +26,8 @@ import {
     updateWorkspaceTransform, syncSizeValues,
     recenterCanvas, resizeCanvas, autoAdjustCanvas, fitSheetToViewport
 } from '@/scripts/workspace';
-import { paintSheet } from '@/scripts/sheet-view';
+import { isOnInk, paintSheet } from '@/scripts/sheet-view';
+import type { Stroke } from '@/scripts/stroke-engine';
 import { renderUIComponents, updateGlobalReferences, createIcons, updateLanguage, translate, UI_CONFIG } from '@/scripts/data';
 import { updateSelectedBounds, getSelectedDataBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { pageRouter } from '@/scripts/router';
@@ -1384,6 +1385,12 @@ function handleWheel(e: WheelEvent) {
 
 let panStart = { x: 0, y: 0 }, moveStart = { x: 0, y: 0 }, selectStart = { x: 0, y: 0 }, resizeStart = { x: 0, y: 0 };
 let resizeType = '', rotateStart = { angle: 0 }, initialTransformData: any = null;
+const RESIZE_CURSORS: Record<string, string> = {
+    t: 'ns-resize', b: 'ns-resize', l: 'ew-resize', r: 'ew-resize',
+    tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize'
+};
+const MIN_RESIZE = 0.05;
+let dragFrame = 0;
 let transformPivot = { x: 0, y: 0, minX: 0, minY: 0, width: 0, height: 0 };
 let modeBeforeMiddleClick: string | null = null;
 
@@ -1398,9 +1405,7 @@ function updateCursor(e: PointerEvent) {
     if (State.isPanning) { document.body.style.cursor = 'grabbing'; return; }
     if (State.isMoving) { document.body.style.cursor = 'move'; return; }
     if (State.isResizing) {
-        if (resizeType === 'r') { document.body.style.cursor = 'ew-resize'; return; }
-        if (resizeType === 'b') { document.body.style.cursor = 'ns-resize'; return; }
-        if (resizeType === 'br') { document.body.style.cursor = 'nwse-resize'; return; }
+        document.body.style.cursor = RESIZE_CURSORS[resizeType];
         return;
     }
     if (State.isRotating) { document.body.style.cursor = 'grabbing'; return; }
@@ -1416,11 +1421,8 @@ function updateCursor(e: PointerEvent) {
     else if (State.currentMode === 'select' || State.currentMode === 'transform') {
         const handle = target.closest('.resize-handle') as HTMLElement;
         if (handle) {
-            const type = handle.dataset.type;
-            if (type === 'rotate') document.body.style.cursor = 'alias';
-            else if (type === 'r') document.body.style.cursor = 'ew-resize';
-            else if (type === 'b') document.body.style.cursor = 'ns-resize';
-            else if (type === 'br') document.body.style.cursor = 'nwse-resize';
+            const cursor = RESIZE_CURSORS[handle.dataset.type!] ?? 'grab';
+            document.body.style.cursor = handle.style.cursor = cursor;
         } else {
             const { x: cx, y: cy } = getCanvasCoordinates(e);
             const bounds = getSelectedDataBounds();
@@ -1474,7 +1476,12 @@ function handlePointerDown(e: PointerEvent) {
         let clickedStrokeIdx = -1;
         const actualScaleX = State.workspaceScale;
 
-        for (let i = data.length - 1; i >= 0; i--) {
+        // What is right under the pointer wins over what is only near it
+        for (let i = data.length - 1; i >= 0 && clickedStrokeIdx === -1; i--) {
+            if (isOnInk(data[i] as unknown as Stroke, cx, cy)) clickedStrokeIdx = i;
+        }
+
+        for (let i = data.length - 1; i >= 0 && clickedStrokeIdx === -1; i--) {
             const stroke = data[i];
             const baseSlop = 15 / actualScaleX;
             const radius = ((stroke.maxWidth + stroke.minWidth) / 2) + baseSlop;
@@ -1538,20 +1545,31 @@ function startMoving(x: number, y: number) {
 }
 
 /** Drawing that results from dragging the selection to (cx, cy) with the active handle. */
-function getTransformedData(cx: number, cy: number) {
-    const data = JSON.parse(JSON.stringify(initialTransformData));
-    const selected = State.selectedStrokeIndices.map(idx => data[idx]).filter(Boolean);
+function getTransformedData(cx: number, cy: number, isFree: boolean) {
+    // Only the selection is copied. The rest stay the same objects, so their shapes are not built again
+    const data = [...initialTransformData];
+    const selected = State.selectedStrokeIndices.filter(idx => data[idx])
+        .map(idx => (data[idx] = { ...data[idx], points: data[idx].points.map((p: any) => ({ ...p })) }));
 
     if (State.isMoving) {
         const dx = cx - moveStart.x, dy = cy - moveStart.y;
         selected.forEach(stroke => stroke.points.forEach((p: any) => { p.x += dx; p.y += dy; }));
     } else if (State.isResizing) {
         const b = transformPivot;
-        // Mapping handles: r -> width, b -> height, br -> both
-        const sx = resizeType === 'b' ? 1 : Math.max(0.05, (b.width + cx - resizeStart.x) / b.width);
-        const sy = resizeType === 'r' ? 1 : Math.max(0.05, (b.height + cy - resizeStart.y) / b.height);
+        // The opposite side stays in place
+        const isLeft = resizeType.includes('l'), isTop = resizeType.includes('t');
+        const isSide = resizeType.length === 1;
+        const width = b.width + (cx - resizeStart.x) * (isLeft ? -1 : 1);
+        const height = b.height + (cy - resizeStart.y) * (isTop ? -1 : 1);
+        let sx = /[lr]/.test(resizeType) ? Math.max(MIN_RESIZE, width / b.width) : 1;
+        let sy = /[tb]/.test(resizeType) ? Math.max(MIN_RESIZE, height / b.height) : 1;
+        // Corners keep the proportions, unless Shift is held
+        if (!isSide && !isFree) {
+            sx = sy = Math.max(MIN_RESIZE, (width * b.width + height * b.height) / (b.width ** 2 + b.height ** 2));
+        }
+        const x0 = isLeft ? b.minX + b.width : b.minX, y0 = isTop ? b.minY + b.height : b.minY;
         selected.forEach(stroke => {
-            stroke.points.forEach((p: any) => { p.x = b.minX + (p.x - b.minX) * sx; p.y = b.minY + (p.y - b.minY) * sy; });
+            stroke.points.forEach((p: any) => { p.x = x0 + (p.x - x0) * sx; p.y = y0 + (p.y - y0) * sy; });
             stroke.minWidth *= (sx + sy) / 2; stroke.maxWidth *= (sx + sy) / 2;
         });
     } else if (State.isRotating) {
@@ -1573,6 +1591,7 @@ function hideSelectionBox() {
 }
 
 function endDrag() {
+    cancelAnimationFrame(dragFrame);
     setPanning(false); setMoving(false); setResizing(false); setRotating(false); setSelecting(false);
 }
 
@@ -1581,6 +1600,7 @@ function handlePointerCancel() {
     hideSelectionBox();
     if (modeBeforeMiddleClick) { setMode(modeBeforeMiddleClick); modeBeforeMiddleClick = null; }
     endDrag();
+    paintSheet();
     updateSelectedBounds();
     drawSelectionHighlights();
 }
@@ -1601,10 +1621,15 @@ function handlePointerMove(e: PointerEvent) {
             selectionBox.style.left = x + 'px'; selectionBox.style.top = y + 'px'; selectionBox.style.width = w + 'px'; selectionBox.style.height = h + 'px';
         }
     } else if (State.isMoving || State.isResizing || State.isRotating) {
-        // Only the outline follows the pointer; the strokes are rendered on release
-        const data = getTransformedData(cx, cy);
-        updateSelectedBounds(data);
-        drawSelectionHighlights(data);
+        // The drawing and its box move together, once per screen frame
+        const isFree = e.shiftKey;
+        cancelAnimationFrame(dragFrame);
+        dragFrame = requestAnimationFrame(() => {
+            const data = getTransformedData(cx, cy, isFree);
+            paintSheet(data);
+            updateSelectedBounds(data);
+            drawSelectionHighlights(data);
+        });
     }
 }
 
@@ -1621,12 +1646,12 @@ function handlePointerUp(e: PointerEvent) {
 
     if (State.isMoving || State.isResizing || State.isRotating) {
         const { x: cx, y: cy } = getCanvasCoordinates(e);
-        const data = getTransformedData(cx, cy);
+        const data = getTransformedData(cx, cy, e.shiftKey);
         // A plain click must not add a step to the history
         if (JSON.stringify(data) !== JSON.stringify(initialTransformData)) {
             saveState();
             safeFromData(data);
-        }
+        } else paintSheet();
         updateSelectedBounds();
         drawSelectionHighlights();
         syncControlsWithSelection();
