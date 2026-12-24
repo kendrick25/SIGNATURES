@@ -111,8 +111,12 @@ function generateCubic(
     let startLength = det ? (x0 * c11 - x1 * c01) / det : 0;
     let endLength = det ? (c00 * x1 - c01 * x0) / det : 0;
 
-    // Handles that point backwards or collapse would add a loop or a flat spot
-    if (startLength < chord * 1e-3 || endLength < chord * 1e-3) {
+    let longest = 0;
+    for (let i = first + 1; i <= last; i++) longest += distance(points[i], points[i - 1]);
+
+    // Handles that point backwards or collapse would add a loop or a flat spot. With few points the
+    // equations can also ask for huge ones: the curve touches every point and shoots off in between
+    if (Math.min(startLength, endLength) < chord * 1e-3 || Math.max(startLength, endLength) > longest) {
         startLength = endLength = chord / 3;
     }
 
