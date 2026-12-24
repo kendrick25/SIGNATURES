@@ -1,5 +1,7 @@
-import { container, workspace, workspacePan, workspaceScale, ratio, signaturePad, canvas, sctx, ctx, selectionCanvas, hint, selectedStrokeIndices } from '@/scripts/state';
-import { drawSelectionHighlights } from '@/scripts/canvas';
+import { container, workspace, workspacePan, workspaceScale, ratio, signaturePad, canvas, sctx, ctx, selectionCanvas, selectedStrokeIndices, CANVAS_MARGIN, setWorkspaceScale } from '@/scripts/state';
+import { drawSelectionHighlights, updateHintVisibility, safeFromData, saveState } from '@/scripts/canvas';
+import { updateSelectedBounds } from '@/scripts/ui_updates';
+import { syncCanvasPresets } from '@/scripts/data';
 
 
 
@@ -12,6 +14,7 @@ export function updateWorkspaceTransform() {
     const s = parseFloat(workspaceScale.toFixed(4));
 
     container.style.transform = `translate(${px}px, ${py}px) scale(${s})`;
+    if (selectedStrokeIndices.length > 0) updateSelectedBounds(); // The handles keep their size on screen
 
     // EXCALIDRAW STYLE: Sync the viewport background grid to the workspace pan/zoom
     const mainLayout = document.querySelector('.app-main-layout') as HTMLElement;
@@ -27,14 +30,6 @@ export function updateWorkspaceTransform() {
 
     // Update global reference
     (window as any).workspaceScale = s;
-    updateSignaturePadOptions();
-}
-
-export function updateSignaturePadOptions() {
-    if (!signaturePad) return;
-    // Balanced adjustment: enough points for curves, not too many to cause jitter
-    signaturePad.minDistance = 0; // Stroke starts immediately at mouse down
-    signaturePad.throttle = 0; // Absolute 1:1 instantaneous response
 }
 
 export function syncSizeValues() {
@@ -43,14 +38,40 @@ export function syncSizeValues() {
     const wSlider = document.getElementById('widthSlider') as HTMLInputElement;
     const hSlider = document.getElementById('heightSlider') as HTMLInputElement;
 
-    if (wVal) wVal.value = container.offsetWidth.toString();
-    if (hVal) hVal.value = container.offsetHeight.toString();
-    if (wSlider) wSlider.value = container.offsetWidth.toString();
-    if (hSlider) hSlider.value = container.offsetHeight.toString();
+    // The layout size is 0 while the converter page is open
+    const width = parseFloat(container.style.width) || container.offsetWidth;
+    const height = parseFloat(container.style.height) || container.offsetHeight;
+    if (wVal) wVal.value = width.toString();
+    if (hVal) hVal.value = height.toString();
+    if (wSlider) wSlider.value = width.toString();
+    if (hSlider) hSlider.value = height.toString();
+    syncCanvasPresets();
+}
+
+/** Makes clear() cover the whole canvas, margin included, and the selection layer. */
+function patchClear() {
+    const pad = signaturePad as any;
+    if (pad.isClearPatched) return;
+    pad.isClearPatched = true;
+
+    const originalClear = signaturePad.clear.bind(signaturePad);
+    signaturePad.clear = () => {
+        originalClear();
+        // SignaturePad clears through the current transform, which leaves the margin out
+        [ctx, sctx].forEach(context => {
+            if (!context) return;
+            context.save();
+            context.setTransform(1, 0, 0, 1, 0, 0);
+            context.clearRect(0, 0, context.canvas.width, context.canvas.height);
+            context.restore();
+        });
+    };
 }
 
 export function resizeCanvas() {
     if (!signaturePad || !canvas || !ctx || !container) return;
+    patchClear();
+    if (container.clientWidth === 0) return; // Hidden behind the converter page
 
     // Store data to restore after resize
     const data = signaturePad.toData();
@@ -61,19 +82,29 @@ export function resizeCanvas() {
     const baseWidth = container.clientWidth;
     const baseHeight = container.clientHeight;
 
+    // We make the canvas HUGE to allow drawing/seeing strokes outside the visible container.
+    const margin = CANVAS_MARGIN;
+    const canvasW = baseWidth + margin * 2;
+    const canvasH = baseHeight + margin * 2;
+
     // Use Math.round to ensure exact physical pixel mapping
-    const newWidth = Math.round(baseWidth * effectiveScale);
-    const newHeight = Math.round(baseHeight * effectiveScale);
+    const newWidth = Math.round(canvasW * effectiveScale);
+    const newHeight = Math.round(canvasH * effectiveScale);
 
     if (canvas.width !== newWidth || canvas.height !== newHeight) {
         canvas.width = newWidth;
         canvas.height = newHeight;
-        canvas.style.width = baseWidth + 'px';
-        canvas.style.height = baseHeight + 'px';
+
+        // CSS sizing and translation to keep the "logical" (0,0) at the container's top-left
+        canvas.style.width = canvasW + 'px';
+        canvas.style.height = canvasH + 'px';
+        canvas.style.marginLeft = `-${margin}px`;
+        canvas.style.marginTop = `-${margin}px`;
         canvas.style.transform = 'translateZ(0)'; // Force GPU layer
 
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.scale(effectiveScale, effectiveScale);
+        ctx.translate(margin, margin); // Offset everything so "logical 0,0" is the page start
 
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -81,27 +112,31 @@ export function resizeCanvas() {
         if (selectionCanvas && sctx) {
             selectionCanvas.width = newWidth;
             selectionCanvas.height = newHeight;
-            selectionCanvas.style.width = baseWidth + 'px';
-            selectionCanvas.style.height = baseHeight + 'px';
+            selectionCanvas.style.width = canvasW + 'px';
+            selectionCanvas.style.height = canvasH + 'px';
+            selectionCanvas.style.marginLeft = `-${margin}px`;
+            selectionCanvas.style.marginTop = `-${margin}px`;
             selectionCanvas.style.transform = 'translateZ(0)';
 
             sctx.setTransform(1, 0, 0, 1, 0, 0);
             sctx.scale(effectiveScale, effectiveScale);
+            sctx.translate(margin, margin);
             sctx.imageSmoothingEnabled = true;
             sctx.imageSmoothingQuality = 'high';
         }
 
         signaturePad.clear();
         if (data.length > 0) {
-            signaturePad.fromData(data);
-            if (hint) hint.classList.add('hidden');
-        } else {
-            if (hint) hint.classList.remove('hidden');
+            safeFromData(data);
         }
+        updateHintVisibility();
         drawSelectionHighlights();
     }
 }
 
+const MAX_AUTO_ADJUST_SCALE = 10;
+
+/** Scales and centres the selection, or the whole drawing, to fill the sheet. */
 export function autoAdjustCanvas() {
     const data = signaturePad.toData();
     if (data.length === 0) {
@@ -129,21 +164,24 @@ export function autoAdjustCanvas() {
     const currentW = maxX - minX;
     const currentH = maxY - minY;
 
-    const padding = 60; // Comfortable padding
+    const padding = 0; // No padding as requested
     const availableW = Math.max(100, container.offsetWidth - padding);
     const availableH = Math.max(100, container.offsetHeight - padding);
 
-    // Calculate scale to FIT
-    const scaleX = availableW / currentW;
-    const scaleY = availableH / currentH;
-    // scale variable removed
-    const finalScale = Math.min(scaleX, scaleY);
+    // A dot or a straight line has no size on one axis: that axis sets no limit
+    const finalScale = Math.min(
+        currentW > 0 ? availableW / currentW : Infinity,
+        currentH > 0 ? availableH / currentH : Infinity,
+        currentW > 0 || currentH > 0 ? MAX_AUTO_ADJUST_SCALE : 1
+    );
 
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
 
     const targetCx = container.offsetWidth / 2;
     const targetCy = container.offsetHeight / 2;
+
+    saveState();
 
     // Apply transform: Scale around center, then Translate to center
     // We modify points directly
@@ -161,20 +199,36 @@ export function autoAdjustCanvas() {
                 // 3. Move to target center
                 p.x = x + targetCx;
                 p.y = y + targetCy;
-
-                // Scale width
-                p.pressure *= finalScale; // Optional: scale pressure/width too to match?
             });
             data[idx].minWidth *= finalScale;
             data[idx].maxWidth *= finalScale;
         }
     });
 
-    signaturePad.fromData(data);
+    safeFromData(data);
+    updateHintVisibility();
     drawSelectionHighlights();
 
     // Reset workspace pan so the centered content is visible
     recenterCanvas();
+}
+
+const SHEET_GUTTER = 16;
+
+/** Zooms out on narrow screens so the whole sheet is visible at start. Never zooms in. */
+export function fitSheetToViewport() {
+    if (!container || !workspace) return;
+
+    const available = workspace.getBoundingClientRect().width - SHEET_GUTTER * 2;
+    if (available <= 0 || container.offsetWidth <= available) return;
+
+    const percent = Math.max(10, Math.floor((available / container.offsetWidth) * 100));
+    setWorkspaceScale(percent / 100);
+
+    ['zoomVal', 'zoomSlider'].forEach(id => {
+        const input = document.getElementById(id) as HTMLInputElement | null;
+        if (input) input.value = percent.toString();
+    });
 }
 
 export function recenterCanvas() {
@@ -191,4 +245,10 @@ export function recenterCanvas() {
     workspacePan.y = (viewportRect.height - containerHeight * workspaceScale) / 2;
 
     updateWorkspaceTransform();
+
+    // Update selection bounds if there are selected strokes
+    if (selectedStrokeIndices.length > 0) {
+        updateSelectedBounds();
+        drawSelectionHighlights();
+    }
 }
