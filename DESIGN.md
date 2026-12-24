@@ -70,6 +70,7 @@ Primero borde de 1 px, luego cambio de superficie y por último sombra. Solo la 
 - **Botones**: uno primario por vista; el resto, secundarios o de icono con `aria-label`.
 - **Grupos segmentados**: opciones excluyentes. La activa lleva relleno de acento.
 - **Ventanas** (`src/scripts/dialog.ts`): se abren con `openDialog` y se cierran con `closeDialog`, que gestionan Esc, el foco atrapado y su devolución.
+- **Ventanas con vista previa** (`src/layout/modal/preview-modal.ts`): exportar e importar comparten `previewModal`, con la vista previa a un lado y los ajustes al otro.
 - **Avisos**: `showToast(mensaje, tono)` con `success`, `info`, `warning` o `error`; nunca un color.
 
 ## 8. Do's and Don'ts

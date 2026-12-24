@@ -14,10 +14,12 @@ import {
 import {
     saveState, undo, redo, updateThickness, applyStrokeType,
     applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
-    updateStrokePreview, copySelection, pasteSelection, deleteSelection,
+    updateStrokePreview, copySelection, pasteSelection, insertStrokes, deleteSelection,
     rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData,
     updateUniform, updateSmoothing
 } from '@/scripts/canvas';
+import { initImportDialog, triggerImport } from '@/scripts/import';
+import { isInsideImage } from '@/scripts/sheet-image';
 import { runExport, triggerExport, updateExportPreview, updateModalContext } from '@/scripts/export';
 import { getSheetRadius } from '@/scripts/export-layout';
 import {
@@ -81,6 +83,11 @@ export function initAppLogic() {
     updateWorkspaceLayout();
     initAdvancedPicker();
     makeDraggable('exportModal');
+    makeDraggable('importModal');
+    initImportDialog(strokes => {
+        if (State.currentMode !== 'select') setMode('transform');
+        insertStrokes(strokes);
+    });
 
     // Initial state check for body classes
     if (sidePanel) {
@@ -423,6 +430,7 @@ function attachDynamicListeners() {
         }
 
         if (target.closest('#exportMainBtn')) triggerExport();
+        if (target.closest('#importMainBtn')) triggerImport();
 
         const formatBtn = target.closest('#modalFormatSelector .preset-btn') as HTMLElement;
         if (formatBtn) {
@@ -1476,6 +1484,8 @@ function handlePointerDown(e: PointerEvent) {
             }
             if (cx < sMinX - threshold || cx > sMaxX + threshold || cy < sMinY - threshold || cy > sMaxY + threshold) continue;
 
+            if (isInsideImage(stroke, cx, cy)) { clickedStrokeIdx = i; break; }
+
             // Detailed Check: Distance to each segment
             for (let j = 0; j < stroke.points.length - 1; j++) {
                 const p1 = stroke.points[j], p2 = stroke.points[j + 1];
@@ -1746,7 +1756,8 @@ function findStrokesInArea(x1: number, y1: number, x2: number, y2: number, shift
 
         if (isClick) {
             if (midX >= sMinX - threshold && midX <= sMaxX + threshold && midY >= sMinY - threshold && midY <= sMaxY + threshold) {
-                for (let j = 0; j < stroke.points.length - 1; j++) {
+                match = isInsideImage(stroke, midX, midY);
+                for (let j = 0; !match && j < stroke.points.length - 1; j++) {
                     if (distToSegment(midX, midY, stroke.points[j].x, stroke.points[j].y, stroke.points[j + 1].x, stroke.points[j + 1].y) < threshold) {
                         match = true; break;
                     }

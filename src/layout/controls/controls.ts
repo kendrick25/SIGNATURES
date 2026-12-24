@@ -18,5 +18,9 @@ export const ControlsHTML = `
             <i data-lucide="download"></i>
             <span data-i18n="export">Exportar</span>
         </button>
+        <button type="button" class="btn-secondary" id="importMainBtn">
+            <i data-lucide="upload"></i>
+            <span data-i18n="import">Importar</span>
+        </button>
     </div>
 `;

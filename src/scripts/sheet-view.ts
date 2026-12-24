@@ -6,7 +6,7 @@
  * affordable, the canvases cover only the part of the sheet that is in view.
  */
 import { CANVAS_MARGIN, State, canvas, container, ctx, sctx, selectionCanvas, signaturePad, workspace } from '@/scripts/state';
-import { buildStrokeShape, inkOf, traceShape, type Stroke } from '@/scripts/stroke-engine';
+import { buildStrokeShape, inkOf, paintStroke, traceShape, type Stroke } from '@/scripts/stroke-engine';
 
 /** A sheet point p lands on the canvas pixel p * scale + offset. */
 const view = { scale: 1, x: 0, y: 0 };
@@ -76,6 +76,10 @@ export function paintSheet() {
     useSheetUnits(ctx);
     clipToSheet(ctx);
     (signaturePad.toData() as unknown as Stroke[]).forEach(stroke => {
+        if (stroke.image) {
+            paintStroke(ctx, stroke);
+            return;
+        }
         let path = paths.get(stroke);
         if (!path) {
             path = new Path2D();

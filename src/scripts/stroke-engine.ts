@@ -8,6 +8,7 @@
  * Screen, preview, PNG and SVG all draw the same contours.
  */
 import { add, cubicAt, distance, dot, fitCubics, normalize, scale, subtract, type CubicSegment, type Vec } from '@/scripts/curve-fitting';
+import { imageItemToSvg, paintImageItem } from '@/scripts/sheet-image';
 
 export interface StrokePoint extends Vec {
     time: number;
@@ -22,6 +23,8 @@ export interface Stroke {
     penColor?: string;
     color?: string;
     strokeType?: string;
+    /** Key of the picture, on the items that are an imported image. See `sheet-image.ts`. */
+    image?: string;
 }
 
 export interface Contour {
@@ -428,10 +431,11 @@ export function fillShape(ctx: CanvasRenderingContext2D, contours: Contour[], co
 }
 
 export const paintStroke = (ctx: CanvasRenderingContext2D, stroke: Stroke) =>
-    fillShape(ctx, buildStrokeShape(stroke), inkOf(stroke));
+    stroke.image ? paintImageItem(ctx, stroke) : fillShape(ctx, buildStrokeShape(stroke), inkOf(stroke));
 
 /** Same shape as `paintStroke`, as an SVG `<path>`. */
 export function strokeToSvg(stroke: Stroke, placement: Placement): string {
+    if (stroke.image) return imageItemToSvg(stroke, placement);
     const contours = buildStrokeShape(stroke);
     if (contours.length === 0) return '';
 

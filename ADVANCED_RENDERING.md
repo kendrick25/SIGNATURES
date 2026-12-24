@@ -47,6 +47,13 @@ El grosor mínimo y máximo de cada estilo está en `getThicknessRange` (`canvas
 
 "Trazo uniforme" iguala el mínimo y el máximo y quita el afinado.
 
+## Imágenes importadas
+
+- **Mantener original**: la imagen es un elemento más de la lista de trazos, con sus cuatro esquinas como puntos (`sheet-image.ts`). `paintStroke` y `strokeToSvg` la reconocen por el campo `image`. En el SVG va dentro de un `<image>`.
+- **Convertir en vectores**: `traceImage` (`image-tracing.ts`) separa la tinta del papel, la reduce a su línea central y mide el grosor en cada punto. En los cruces sigue la dirección más recta. El resultado son trazos normales, de estilo Marcador. Las zonas rellenas pierden las esquinas.
+
+La conversión se ejecuta en un *worker* para no bloquear la ventana. Las fotos se vuelven a codificar en su formato al importarlas, para que la ubicación y otros metadatos no acaben en el SVG exportado.
+
 ## SVG
 
 Cada trazo es un único `<path>` relleno con la regla `nonzero`. La opacidad va en `fill-opacity`, porque varios editores vectoriales no leen `rgba()`.

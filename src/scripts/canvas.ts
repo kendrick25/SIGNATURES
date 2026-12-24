@@ -190,7 +190,7 @@ export function updateUniform(checked: boolean) {
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
             const s = data[index] as any;
-            if (s) {
+            if (s && !s.image) {
                 const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
                 const widths = getThicknessRange(State.currentStrokeType, base);
                 s.minWidth = widths.min;
@@ -221,7 +221,7 @@ export function applyStrokeType(type: string) {
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
             const s = data[index] as any;
-            if (s) {
+            if (s && !s.image) {
                 const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
                 const widths = getThicknessRange(type, base);
                 s.minWidth = widths.min;
@@ -254,6 +254,13 @@ export function hexToRgba(hex: string, alpha: number) {
         return hex;
     }
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/** Perceived brightness, from 0 to 1, of a `#rrggbb` or `rgb()` colour. */
+export function getLuminance(color: string): number {
+    const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color);
+    const [r, g, b] = hex ? hex.slice(1).map(v => parseInt(v, 16)) : (color.match(/[\d.]+/g) ?? [0, 0, 0]).map(Number);
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }
 
 function applyAlpha(color: string, alpha: number) {
@@ -332,7 +339,10 @@ export function drawSelectionHighlights(customData: any = null) {
         if (!stroke || stroke.points.length === 0) return;
 
         sctx.beginPath();
-        if (stroke.points.length === 1) {
+        if (stroke.image) {
+            stroke.points.forEach((p: any) => sctx.lineTo(p.x, p.y));
+            sctx.closePath();
+        } else if (stroke.points.length === 1) {
             // A zero-length line with round caps draws the halo of a dot
             sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
             sctx.lineTo(stroke.points[0].x, stroke.points[0].y);
@@ -565,10 +575,23 @@ export function copySelection() {
     showToast(translate('toastStrokesCopied'), 'info');
 }
 
-export function pasteSelection() {
-    if (State.clipboardStrokes.length === 0) return;
+/** Adds strokes on top of the drawing, as one step of the history, and selects them. */
+export function insertStrokes(strokes: any[]) {
     saveState();
     const data = signaturePad.toData();
+    safeFromData([...data, ...strokes]);
+    setSelectedIndices(strokes.map((_, i) => data.length + i));
+
+    updateSelectedBounds();
+    drawSelectionHighlights();
+    syncControlsWithSelection();
+    updateTransformPanelState();
+    updateSelectionInfo();
+    updateHintVisibility();
+}
+
+export function pasteSelection() {
+    if (State.clipboardStrokes.length === 0) return;
     const offset = 20;
     const newStrokes = State.clipboardStrokes.map((s: any) => {
         const clone = JSON.parse(JSON.stringify(s));
@@ -578,21 +601,7 @@ export function pasteSelection() {
 
     // The next paste lands beside this one instead of on top of it
     setClipboardStrokes(newStrokes);
-
-    // Append new strokes
-    const nextData = [...data, ...newStrokes];
-    safeFromData(nextData);
-
-    // Select the new strokes
-    const newIndices = newStrokes.map((_: any, i: number) => data.length + i);
-    setSelectedIndices(newIndices);
-
-    updateSelectedBounds();
-    drawSelectionHighlights();
-    syncControlsWithSelection();
-    updateTransformPanelState();
-    updateSelectionInfo();
-    updateHintVisibility();
+    insertStrokes(newStrokes);
 
     showToast(translate('toastStrokesPasted'), 'info');
 }
