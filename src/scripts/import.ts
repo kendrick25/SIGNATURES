@@ -1,5 +1,5 @@
-import { State, colorLayer, container } from '@/scripts/state';
-import { getLuminance, hexToRgba, showToast } from '@/scripts/canvas';
+import { colorLayer, container } from '@/scripts/state';
+import { getLuminance, showToast } from '@/scripts/canvas';
 import { translate } from '@/scripts/data';
 import { closeDialog, openDialog } from '@/scripts/dialog';
 import { decodeHeic, detectFileKind } from '@/scripts/file-kind';
@@ -16,15 +16,14 @@ export const IMPORT_LIMITS = {
     maxSide: 3840
 } as const;
 
-/** Side of the copy that is traced. Small images are enlarged so that small lettering keeps its shape. */
+/** Side of the copy that is traced. Only larger images are reduced: the tracing reads the original pixels. */
 const TRACE_SIDE = 2000;
-const MAX_TRACE_ENLARGE = 4;
 const SVG_SIDE = 2000;
 const JPEG_QUALITY = 0.95;
 const DEFAULT_SIZE = 80;
-const PREVIEW_DELAY_MS = 120;
-/** Below this difference in brightness with the sheet, the original ink would be hard to see. */
-const MIN_INK_CONTRAST = 0.25;
+/** Below this difference with the sheet, out of 255, a colour is hard to see. */
+const MIN_INK_CONTRAST = 72;
+const MID_LUMINANCE = 0.5;
 
 /** Formats that are kept. The browser cannot write the others, so they become PNG. */
 const KEPT_FORMATS: Record<string, RasterFormat> = {
@@ -32,7 +31,6 @@ const KEPT_FORMATS: Record<string, RasterFormat> = {
 };
 
 type ImportMode = 'original' | 'vector';
-type InkSource = 'original' | 'current';
 type Status = 'empty' | 'loading' | 'ready' | 'error';
 
 interface Source {
@@ -40,22 +38,19 @@ interface Source {
     format: string;
     /** Copy at the size used for tracing. Made the first time it is needed. */
     pixels?: ImageData;
-    /** How much larger that copy is. */
-    enlargement?: number;
 }
 
 let status: Status = 'empty';
 let source: Source | null = null;
 let mode: ImportMode = 'original';
-let inkSource: InkSource = 'original';
+/** Colours of the image whose parts are not converted. */
+let removedColors: string[] = [];
 let sizes: Record<ImportMode, number> = { original: DEFAULT_SIZE, vector: DEFAULT_SIZE };
 let trace: TraceResult | null = null;
 let traceError = false;
 let tracer: Worker | null = null;
 let traceRun = 0;
 let isTracing = false;
-/** The ink that suits the sheet is picked once per image; from then on the choice is the person's. */
-let isInkPicked = false;
 let loadRun = 0;
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -103,24 +98,21 @@ export function initImportDialog(onImport: (strokes: Stroke[]) => void) {
     dialog.querySelectorAll<HTMLElement>('[data-import-mode]').forEach(button => button.addEventListener('click', () => {
         mode = button.dataset.importMode as ImportMode;
         syncControls();
-        schedulePreview(0);
+        schedulePreview();
     }));
-    dialog.querySelectorAll<HTMLElement>('[data-import-ink]').forEach(button => button.addEventListener('click', () => {
-        inkSource = button.dataset.importInk as InkSource;
-        isInkPicked = true;
-        syncControls();
-        schedulePreview(0);
-    }));
-    byId('importSizeSlider')?.addEventListener('input', () => {
-        sizes[mode] = sliderValue('importSizeSlider');
-        syncControls();
-        schedulePreview(0);
-    });
-    ['importSensitivitySlider', 'importCleanupSlider'].forEach(id => byId(id)?.addEventListener('input', () => {
+    byId('importColors')?.addEventListener('click', e => {
+        const color = (e.target as HTMLElement).closest<HTMLElement>('[data-color]')?.dataset.color;
+        if (!color) return;
+        removedColors = removedColors.includes(color) ? removedColors.filter(other => other !== color) : [...removedColors, color];
         dropTrace();
         syncControls();
         schedulePreview();
-    }));
+    });
+    byId('importSizeSlider')?.addEventListener('input', () => {
+        sizes[mode] = sliderValue('importSizeSlider');
+        syncControls();
+        schedulePreview();
+    });
 
     byId('finalImportBtn')?.addEventListener('click', () => {
         const strokes = status === 'ready' ? buildStrokes() : [];
@@ -137,7 +129,8 @@ async function loadFile(file: File) {
     const run = ++loadRun;
     dropTrace();
     source = null;
-    isInkPicked = false;
+    removedColors = [];
+    renderColors([]);
     if (file.size > IMPORT_LIMITS.maxBytes) {
         setStatus('error', 'importTooLarge');
         return;
@@ -152,7 +145,7 @@ async function loadFile(file: File) {
         const share = Math.max(loaded.picture.width / container.offsetWidth, loaded.picture.height / container.offsetHeight);
         sizes = { original: Math.max(5, Math.min(DEFAULT_SIZE, Math.round(share * 100))), vector: DEFAULT_SIZE };
         setStatus('ready');
-        schedulePreview(0);
+        schedulePreview();
     } catch (err) {
         if (run !== loadRun) return;
         console.error('Import failed:', err);
@@ -230,9 +223,8 @@ function requestTrace() {
     if (!source || isTracing) return;
     if (!source.pixels) {
         const { element, width, height } = source.picture;
-        const factor = Math.min(MAX_TRACE_ENLARGE, TRACE_SIDE / Math.max(width, height));
+        const factor = Math.min(1, TRACE_SIDE / Math.max(width, height));
         const canvas = drawToCanvas(element, width * factor, height * factor);
-        source.enlargement = factor;
         source.pixels = getCanvasContext(canvas).getImageData(0, 0, canvas.width, canvas.height);
     }
 
@@ -249,25 +241,14 @@ function requestTrace() {
         };
     }
     isTracing = true;
-    const request: TraceRequest = {
-        id: traceRun,
-        image: source.pixels,
-        options: {
-            sensitivity: sliderValue('importSensitivitySlider'),
-            cleanup: sliderValue('importCleanupSlider'),
-            enlargement: source.enlargement ?? 1
-        }
-    };
+    const request: TraceRequest = { id: traceRun, image: source.pixels, excluded: removedColors };
     tracer.postMessage(request);
 }
 
 function finishTrace(result: TraceResult) {
     isTracing = false;
     trace = result;
-    if (!isInkPicked) {
-        inkSource = isInkVisible(result.strokes) ? 'original' : 'current';
-        isInkPicked = true;
-    }
+    renderColors(result.colors);
     renderPreview();
 }
 
@@ -276,7 +257,9 @@ function buildStrokes(): Stroke[] {
     if (!source) return [];
     if (mode === 'original') return fitToSheet([createImageItem(source.picture)]);
     const strokes = trace?.strokes ?? [];
-    const ink = inkSource === 'current' ? hexToRgba(State.lastBaseColor, State.currentAlpha) : null;
+    // An all-black logo would not be seen on the dark sheet: it turns white, and the other way round
+    const contrast = getLuminance(getSheetColor()) < MID_LUMINANCE ? '#ffffff' : '#000000';
+    const ink = isInkVisible(trace?.colors ?? []) ? null : contrast;
     return fitToSheet(ink ? strokes.map(stroke => ({ ...stroke, penColor: ink, color: ink })) : strokes);
 }
 
@@ -310,10 +293,13 @@ function getSheetColor(): string {
         : getComputedStyle(document.body).getPropertyValue('--paper').trim();
 }
 
-function isInkVisible(strokes: Stroke[]): boolean {
-    if (strokes.length === 0) return true;
-    const average = strokes.reduce((sum, stroke) => sum + getLuminance(stroke.penColor!), 0) / strokes.length;
-    return Math.abs(average - getLuminance(getSheetColor())) >= MIN_INK_CONTRAST;
+function isInkVisible(colors: string[]): boolean {
+    const channels = (color: string) => (color.startsWith('#')
+        ? [1, 3, 5].map(at => parseInt(color.slice(at, at + 2), 16))
+        : (color.match(/[\d.]+/g) ?? [0, 0, 0]).map(Number));
+    const sheet = channels(getSheetColor());
+    return colors.length === 0 || colors.some(color =>
+        [0, 1, 2].some(k => Math.abs(channels(color)[k] - sheet[k]) >= MIN_INK_CONTRAST));
 }
 
 // --- Window ---
@@ -351,7 +337,7 @@ function syncControls() {
             button.setAttribute('aria-pressed', String(isActive(button)));
         });
     press('[data-import-mode]', button => button.dataset.importMode === mode);
-    press('[data-import-ink]', button => button.dataset.importInk === inkSource);
+    press('#importColors [data-color]', button => !removedColors.includes(button.dataset.color!));
 
     byId('importVectorFields')?.classList.toggle('hidden', mode !== 'vector');
     const hint = byId('importModeHint');
@@ -359,19 +345,35 @@ function syncControls() {
 
     const slider = byId<HTMLInputElement>('importSizeSlider');
     if (slider) slider.value = String(sizes[mode]);
-    [['importSizeSlider', 'importSizeVal'], ['importSensitivitySlider', 'importSensitivityVal'], ['importCleanupSlider', 'importCleanupVal']]
-        .forEach(([id, valueId]) => {
-            const value = byId(valueId);
-            if (value) value.textContent = `${sliderValue(id)}%`;
-        });
+    const sizeValue = byId('importSizeVal');
+    if (sizeValue) sizeValue.textContent = `${sizes[mode]}%`;
 
     const button = byId<HTMLButtonElement>('finalImportBtn');
     if (button) button.disabled = status !== 'ready' || (mode === 'vector' && !trace?.strokes.length);
 }
 
-function schedulePreview(delay = PREVIEW_DELAY_MS) {
+function schedulePreview() {
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(renderPreview, delay);
+    previewTimer = setTimeout(renderPreview);
+}
+
+/** One button per colour of the image. */
+function renderColors(colors: string[]) {
+    const list = byId('importColors');
+    if (!list) return;
+    byId('importColorFields')?.classList.toggle('hidden', colors.length === 0);
+    if (colors.join() === [...list.children].map(button => (button as HTMLElement).dataset.color).join()) return;
+    list.replaceChildren(...colors.map(color => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'import-color';
+        button.dataset.color = color;
+        button.style.setProperty('--swatch', color);
+        button.title = color;
+        button.setAttribute('aria-label', color);
+        return button;
+    }));
+    syncControls();
 }
 
 function renderPreview() {
@@ -404,7 +406,7 @@ function renderPreview() {
 function describeTrace(): string {
     if (!trace) return translate('importTraceError');
     const { strokes, isTruncated } = trace;
-    if (strokes.length === 0) return translate('importNoInk');
+    if (strokes.length === 0) return translate(removedColors.length ? 'importAllRemoved' : 'importNoInk');
     if (isTruncated) return translate('importTooManyStrokes').replace('{count}', String(MAX_TRACED_STROKES));
     return translate(strokes.length === 1 ? 'importOneStroke' : 'importStrokes').replace('{count}', String(strokes.length));
 }
