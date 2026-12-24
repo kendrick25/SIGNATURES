@@ -53,7 +53,9 @@ El grosor mínimo y máximo de cada estilo está en `getThicknessRange` (`canvas
 ## Imágenes importadas
 
 - **Mantener original**: la imagen es un elemento más de la lista de trazos, con sus cuatro esquinas como puntos (`sheet-image.ts`). `paintStroke` y `strokeToSvg` la reconocen por el campo `image`. En el SVG va dentro de un `<image>`.
-- **Convertir en vectores**: `traceImage` (`image-tracing.ts`) separa la tinta del papel y recorre el borde de cada mancha y de sus huecos, con precisión menor que un píxel. `fitOutline` (`contour-fitting.ts`) lo convierte en rectas, esquinas y curvas de Bézier. Cada mancha es un elemento con el campo `outline`, que guarda los comandos del trazado (`M`, `L`, `C`, `Z`); sus coordenadas están en `points`, así que se mueve y escala como un trazo. No tiene grosor ni estilo. Si dos colores se tocan, forman una sola pieza con el color medio.
+- **Convertir en vectores**: `traceImage` (`image-tracing.ts`) lee cuánta tinta y de qué color hay en cada píxel (`ink-map.ts`), amplía las imágenes pequeñas hasta que las formas cubren cada píxel lo mismo que en el original, y recorre el borde de cada mancha y de sus huecos, con precisión menor que un píxel. `fitOutline` (`contour-fitting.ts`) lo convierte en rectas, esquinas y curvas de Bézier. Cada mancha es un elemento con el campo `outline`, que guarda los comandos del trazado (`M`, `L`, `C`, `Z`); sus coordenadas están en `points`, así que se mueve y escala como un trazo. No tiene grosor ni estilo. Los colores que se tocan son piezas separadas. Si todos se confunden con la hoja, como un logotipo negro sobre la hoja oscura, pasan a blanco o negro.
+
+No hay valores que ajustar: todos salen de la imagen. La única elección es qué colores detectados quitar.
 
 La conversión se ejecuta en un *worker* para no bloquear la ventana. Las fotos se vuelven a codificar en su formato al importarlas, para que la ubicación y otros metadatos no acaben en el SVG exportado.
 
