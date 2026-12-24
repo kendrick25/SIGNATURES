@@ -1,5 +1,5 @@
-import { colorLayer, container } from '@/scripts/state';
-import { getLuminance, showToast } from '@/scripts/canvas';
+import { State, colorLayer, container } from '@/scripts/state';
+import { hexToRgba, showToast } from '@/scripts/canvas';
 import { translate } from '@/scripts/data';
 import { closeDialog, openDialog } from '@/scripts/dialog';
 import { decodeHeic, detectFileKind } from '@/scripts/file-kind';
@@ -23,7 +23,6 @@ const JPEG_QUALITY = 0.95;
 const DEFAULT_SIZE = 80;
 /** Below this difference with the sheet, out of 255, a colour is hard to see. */
 const MIN_INK_CONTRAST = 72;
-const MID_LUMINANCE = 0.5;
 
 /** Formats that are kept. The browser cannot write the others, so they become PNG. */
 const KEPT_FORMATS: Record<string, RasterFormat> = {
@@ -31,6 +30,7 @@ const KEPT_FORMATS: Record<string, RasterFormat> = {
 };
 
 type ImportMode = 'original' | 'vector';
+type InkSource = 'original' | 'panel';
 type Status = 'empty' | 'loading' | 'ready' | 'error';
 
 interface Source {
@@ -43,6 +43,7 @@ interface Source {
 let status: Status = 'empty';
 let source: Source | null = null;
 let mode: ImportMode = 'original';
+let inkSource: InkSource = 'original';
 /** Colours of the image whose parts are not converted. */
 let removedColors: string[] = [];
 let sizes: Record<ImportMode, number> = { original: DEFAULT_SIZE, vector: DEFAULT_SIZE };
@@ -97,6 +98,11 @@ export function initImportDialog(onImport: (strokes: Stroke[]) => void) {
 
     dialog.querySelectorAll<HTMLElement>('[data-import-mode]').forEach(button => button.addEventListener('click', () => {
         mode = button.dataset.importMode as ImportMode;
+        syncControls();
+        schedulePreview();
+    }));
+    dialog.querySelectorAll<HTMLElement>('[data-import-ink]').forEach(button => button.addEventListener('click', () => {
+        inkSource = button.dataset.importInk as InkSource;
         syncControls();
         schedulePreview();
     }));
@@ -257,10 +263,9 @@ function buildStrokes(): Stroke[] {
     if (!source) return [];
     if (mode === 'original') return fitToSheet([createImageItem(source.picture)]);
     const strokes = trace?.strokes ?? [];
-    // An all-black logo would not be seen on the dark sheet: it turns white, and the other way round
-    const contrast = getLuminance(getSheetColor()) < MID_LUMINANCE ? '#ffffff' : '#000000';
-    const ink = isInkVisible(trace?.colors ?? []) ? null : contrast;
-    return fitToSheet(ink ? strokes.map(stroke => ({ ...stroke, penColor: ink, color: ink })) : strokes);
+    if (inkSource === 'original') return fitToSheet(strokes);
+    const ink = hexToRgba(State.lastBaseColor, State.currentAlpha);
+    return fitToSheet(strokes.map(stroke => ({ ...stroke, penColor: ink, color: ink })));
 }
 
 function fitToSheet(strokes: Stroke[]): Stroke[] {
@@ -293,13 +298,13 @@ function getSheetColor(): string {
         : getComputedStyle(document.body).getPropertyValue('--paper').trim();
 }
 
-function isInkVisible(colors: string[]): boolean {
-    const channels = (color: string) => (color.startsWith('#')
-        ? [1, 3, 5].map(at => parseInt(color.slice(at, at + 2), 16))
-        : (color.match(/[\d.]+/g) ?? [0, 0, 0]).map(Number));
-    const sheet = channels(getSheetColor());
-    return colors.length === 0 || colors.some(color =>
-        [0, 1, 2].some(k => Math.abs(channels(color)[k] - sheet[k]) >= MIN_INK_CONTRAST));
+function isEasyToSee(color: string): boolean {
+    if (color === 'transparent') return false;
+    const channels = (value: string) => (value.startsWith('#')
+        ? [1, 3, 5].map(at => parseInt(value.slice(at, at + 2), 16))
+        : (value.match(/[\d.]+/g) ?? [0, 0, 0]).map(Number));
+    const ink = channels(color), sheet = channels(getSheetColor());
+    return [0, 1, 2].some(k => Math.abs(ink[k] - sheet[k]) >= MIN_INK_CONTRAST);
 }
 
 // --- Window ---
@@ -339,6 +344,10 @@ function syncControls() {
     press('[data-import-mode]', button => button.dataset.importMode === mode);
     press('#importColors [data-color]', button => !removedColors.includes(button.dataset.color!));
 
+    press('[data-import-ink]', button => button.dataset.importInk === inkSource);
+    byId('importPanelSwatch')?.style.setProperty('--swatch', State.lastBaseColor);
+    syncInkWarning();
+
     byId('importVectorFields')?.classList.toggle('hidden', mode !== 'vector');
     const hint = byId('importModeHint');
     if (hint) hint.textContent = translate(mode === 'vector' ? 'importVectorHint' : 'importOriginalHint');
@@ -350,6 +359,16 @@ function syncControls() {
 
     const button = byId<HTMLButtonElement>('finalImportBtn');
     if (button) button.disabled = status !== 'ready' || (mode === 'vector' && !trace?.strokes.length);
+}
+
+/** The chosen colours are kept even when they are close to the sheet's, but the person is told. */
+function syncInkWarning() {
+    const warning = byId('importInkWarning');
+    if (!warning) return;
+    const used = (trace?.colors ?? []).filter(color => !removedColors.includes(color));
+    const isPanel = inkSource === 'panel';
+    const isHard = used.length > 0 && (isPanel ? !isEasyToSee(State.lastBaseColor) : used.some(color => !isEasyToSee(color)));
+    warning.textContent = isHard ? translate(isPanel ? 'importPanelInkHidden' : 'importOriginalInkHidden') : '';
 }
 
 function schedulePreview() {
