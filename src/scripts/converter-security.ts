@@ -107,22 +107,33 @@ function drawTextWatermark(
     if (!text) return;
 
     const baseMin = Math.min(w, h);
-    const fontSize = Math.max(10, Math.round(baseMin * Math.max(0.015, Math.min(0.25, config.fontScale))));
+    let fontSize = Math.max(10, Math.round(baseMin * Math.max(0.015, Math.min(0.25, config.fontScale))));
     const fontFamily = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.font = `700 ${fontSize}px ${fontFamily}`;
     ctx.textBaseline = 'middle';
     ctx.fillStyle = config.color || '#ffffff';
 
-    const metrics = ctx.measureText(text);
-    const textWidth = metrics.width;
+    let textWidth = ctx.measureText(text).width;
+    const margin = Math.round(baseMin * Math.max(0, Math.min(0.2, config.marginPercent)));
+
+    // A long text would leave the image: shrink it to the space along its direction
+    const angle = (config.rotation * Math.PI) / 180;
+    const across = Math.abs(textWidth * Math.cos(angle)) + Math.abs(fontSize * Math.sin(angle));
+    const down = Math.abs(textWidth * Math.sin(angle)) + Math.abs(fontSize * Math.cos(angle));
+    const shrink = Math.min(1, (w - margin * 2) / across, (h - margin * 2) / down);
+    if (config.mode === 'single' && shrink < 1) {
+        fontSize = Math.max(4, fontSize * shrink);
+        ctx.font = `700 ${fontSize}px ${fontFamily}`;
+        textWidth = ctx.measureText(text).width;
+    }
     const textHeight = fontSize;
 
-    const drawSingleAt = (x: number, y: number, align: CanvasTextAlign, baseline: CanvasTextBaseline) => {
+    const drawSingleAt = (x: number, y: number) => {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate((config.rotation * Math.PI) / 180);
-        ctx.textAlign = align;
-        ctx.textBaseline = baseline;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
 
         if (config.textShadow) {
             const isLight = isLightColor(config.color || '#ffffff');
@@ -176,35 +187,20 @@ function drawTextWatermark(
         return;
     }
 
-    // Single placement at one of 9 anchor positions
-    const margin = Math.round(baseMin * Math.max(0, Math.min(0.2, config.marginPercent)));
-    const padX = textWidth * 0.5;
-    const padY = textHeight * 0.5;
+    // Single placement at one of 9 anchor positions. (x, y) is the centre of the rotated text
+    const halfW = (Math.abs(textWidth * Math.cos(angle)) + Math.abs(textHeight * Math.sin(angle))) / 2;
+    const halfH = (Math.abs(textWidth * Math.sin(angle)) + Math.abs(textHeight * Math.cos(angle))) / 2;
+    const { x, y } = getAnchor(config.position, w, h, halfW, halfH, margin);
+    drawSingleAt(x, y);
+}
 
-    const col = config.position[0]; // 't' | 'm' | 'b'
-    const row = config.position[1]; // 'l' | 'c' | 'r'
-
-    let x = w / 2;
-    let align: CanvasTextAlign = 'center';
-    if (row === 'l') {
-        x = margin + padX;
-        align = 'left';
-    } else if (row === 'r') {
-        x = w - margin - padX;
-        align = 'right';
-    }
-
-    let y = h / 2;
-    let baseline: CanvasTextBaseline = 'middle';
-    if (col === 't') {
-        y = margin + padY;
-        baseline = 'top';
-    } else if (col === 'b') {
-        y = h - margin - padY;
-        baseline = 'bottom';
-    }
-
-    drawSingleAt(x, y, align, baseline);
+/** Centre of a box of halfW x halfH placed at one of the 9 positions, inside the margin. */
+function getAnchor(position: WatermarkPosition, w: number, h: number, halfW: number, halfH: number, margin: number) {
+    const [vertical, horizontal] = position; // 't' | 'm' | 'b' and 'l' | 'c' | 'r'
+    return {
+        x: horizontal === 'l' ? margin + halfW : horizontal === 'r' ? w - margin - halfW : w / 2,
+        y: vertical === 't' ? margin + halfH : vertical === 'b' ? h - margin - halfH : h / 2
+    };
 }
 
 function drawLogoWatermark(
@@ -240,16 +236,10 @@ function drawLogoWatermark(
     }
 
     const margin = Math.round(Math.min(w, h) * Math.max(0, Math.min(0.2, config.marginPercent)));
-    const col = config.position[0];
-    const row = config.position[1];
-
-    let cx = w / 2;
-    if (row === 'l') cx = margin + logoW / 2;
-    else if (row === 'r') cx = w - margin - logoW / 2;
-
-    let cy = h / 2;
-    if (col === 't') cy = margin + logoH / 2;
-    else if (col === 'b') cy = h - margin - logoH / 2;
+    const cos = Math.abs(Math.cos(rad)), sin = Math.abs(Math.sin(rad));
+    const { x: cx, y: cy } = getAnchor(
+        config.position, w, h, (logoW * cos + logoH * sin) / 2, (logoW * sin + logoH * cos) / 2, margin
+    );
 
     ctx.translate(cx, cy);
     ctx.rotate(rad);
@@ -691,7 +681,7 @@ export async function embedWebpFingerprint(blob: Blob, code: string): Promise<Bl
             bytes[offset + 2],
             bytes[offset + 3]
         );
-        const size = bytes[offset + 4] | (bytes[offset + 5] << 8) | (bytes[offset + 6] << 16) | (bytes[offset + 7] << 24);
+        const size = (bytes[offset + 4] | (bytes[offset + 5] << 8) | (bytes[offset + 6] << 16) | (bytes[offset + 7] << 24)) >>> 0;
         const paddedSize = size + (size % 2);
         const chunkEnd = Math.min(bytes.length, offset + 8 + paddedSize);
         const raw = bytes.slice(offset, chunkEnd);
@@ -770,7 +760,7 @@ export function extractWebpFingerprint(bytes: Uint8Array): string | null {
             bytes[offset + 2],
             bytes[offset + 3]
         );
-        const size = bytes[offset + 4] | (bytes[offset + 5] << 8) | (bytes[offset + 6] << 16) | (bytes[offset + 7] << 24);
+        const size = (bytes[offset + 4] | (bytes[offset + 5] << 8) | (bytes[offset + 6] << 16) | (bytes[offset + 7] << 24)) >>> 0;
         if (type === 'XMP ') {
             const xmlText = new TextDecoder('utf-8').decode(bytes.subarray(offset + 8, Math.min(bytes.length, offset + 8 + size)));
             const match = xmlText.match(/<dfp:fingerprint[^>]*>([\s\S]*?)<\/dfp:fingerprint>/i);
@@ -801,19 +791,10 @@ export function applyPdfFingerprint(pdfDoc: PDFDocument, code: string): void {
 
 export async function extractPdfFingerprint(bytes: Uint8Array): Promise<string | null> {
     const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
-    const subject = doc.getSubject();
-    if (subject && subject.trim()) {
-        return subject.trim();
-    }
-    const keywords = doc.getKeywords();
-    if (keywords) {
-        const parts = keywords.split(',').map(s => s.trim()).filter(Boolean);
-        const idx = parts.indexOf(PNG_FINGERPRINT_KEYWORD);
-        if (idx !== -1 && parts[idx + 1]) {
-            return parts[idx + 1];
-        }
-    }
-    return null;
+    // pdf-lib joins the keywords with spaces. The subject alone proves nothing: any PDF can have one
+    const prefix = `${PNG_FINGERPRINT_KEYWORD} `;
+    const keywords = doc.getKeywords()?.trim();
+    return keywords?.startsWith(prefix) ? keywords.slice(prefix.length).trim() || null : null;
 }
 
 // ==================== SVG METADATA ====================
@@ -917,6 +898,13 @@ export async function extractFingerprintFromFile(file: File): Promise<ExtractedF
         const text = new TextDecoder('utf-8').decode(bytes);
         const svgCode = extractSvgFingerprint(text);
         if (svgCode) return { code: svgCode, method: 'Metadatos internos SVG' };
+
+        // A Base64 export: look inside the file it holds
+        const [, mime, body] = /^\s*data:([\w/+.-]+);base64,([\s\S]+)$/.exec(text) ?? [];
+        if (body) {
+            const inner = Uint8Array.from(atob(body.replace(/\s+/g, '')), char => char.charCodeAt(0));
+            return extractFingerprintFromFile(new File([inner], 'base64', { type: mime }));
+        }
         return null;
     }
 

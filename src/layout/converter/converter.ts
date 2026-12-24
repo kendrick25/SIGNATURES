@@ -26,7 +26,7 @@ export const ConverterHTML = `
                                 <div class="upload-box">
                                     <i data-lucide="upload-cloud" class="upload-icon"></i>
                                     <p class="upload-title">Arrastra tus archivos aquí o haz clic para elegirlos</p>
-                                    <p class="field-hint">PNG, JPG, WEBP, HEIC, HEIF, BMP, TIFF, SVG, ICO, MP4, PDF o TXT</p>
+                                    <p class="field-hint">PNG, JPG, WEBP, HEIC, HEIF, BMP, SVG, ICO, MP4, PDF o TXT</p>
                                 </div>
                             </div>
                             <p class="upload-status hidden" id="uploadStatus" role="status" aria-live="polite"></p>
@@ -344,9 +344,9 @@ export const ConverterHTML = `
                                 </button>
                             </div>
 
-                            <!-- Quality Slider for JPG -->
+                            <!-- Quality slider for JPG and WEBP -->
                             <div class="quality-group hidden" id="qualityGroup">
-                                <label for="qualitySlider">Calidad JPG</label>
+                                <label for="qualitySlider">Calidad</label>
                                 <div class="quality-slider">
                                     <input type="range" id="qualitySlider" min="0" max="100" value="85">
                                     <span id="qualityValue">85%</span>

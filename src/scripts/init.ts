@@ -2,6 +2,7 @@ import SignaturePad from 'signature_pad';
 import { setDomRefs, setSignaturePad, lastBaseColor } from '@/scripts/state';
 import { renderUIComponents, updateGlobalReferences } from '@/scripts/data';
 import { syncSizeValues, resizeCanvas } from '@/scripts/workspace';
+import { installStrokeInput } from '@/scripts/stroke-input';
 
 export function initApp() {
     console.log("initApp: Starting...");
@@ -53,13 +54,9 @@ export function initApp() {
 
     const pad = new SignaturePad(canvas, {
         backgroundColor: 'rgba(0,0,0,0)',
-        penColor: lastBaseColor,
-        minWidth: 1.2,
-        maxWidth: 4.2,
-        velocityFilterWeight: 0.6,
-        throttle: 8,
-        minDistance: 1.0
+        penColor: lastBaseColor
     });
+    installStrokeInput(pad);
 
     setSignaturePad(pad);
 

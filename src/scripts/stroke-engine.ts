@@ -1,0 +1,447 @@
+/**
+ * Stroke engine: turns pointer samples into a filled vector shape.
+ *
+ * 1. `refineStroke` cleans the samples once, when the stroke ends: even spacing, less hand
+ *    tremor, kept corners, and a `weight` (0 thin, 1 thick) per point.
+ * 2. `buildStrokeShape` turns those points into closed Bézier contours.
+ *
+ * Screen, preview, PNG and SVG all draw the same contours.
+ */
+import { add, cubicAt, distance, dot, fitCubics, normalize, scale, subtract, type CubicSegment, type Vec } from '@/scripts/curve-fitting';
+
+export interface StrokePoint extends Vec {
+    time: number;
+    pressure: number;
+    weight?: number;
+}
+
+export interface Stroke {
+    points: StrokePoint[];
+    minWidth: number;
+    maxWidth: number;
+    penColor?: string;
+    color?: string;
+    strokeType?: string;
+}
+
+export interface Contour {
+    start: Vec;
+    segments: (CubicSegment | [Vec])[];
+}
+
+/** Uniform scale followed by a translation, from sheet units to the target. */
+export interface Placement {
+    scale: number;
+    x: number;
+    y: number;
+}
+
+interface RefineOptions {
+    strokeType: string;
+    /** 0 keeps the raw path, 1 is the smoothest. */
+    smoothing: number;
+    /** Sheet zoom. The hand moves in screen pixels, so tremor and speed are measured in them. */
+    zoom: number;
+    /** The samples come from a pen that reports pressure. */
+    hasPressure: boolean;
+}
+
+interface StrokeProfile {
+    /** Share of the smoothing slider this tool applies. */
+    smoothing: number;
+    /** Thickness left at both tips, and taper length in multiples of the maximum width. */
+    taper: { tip: number; length: number } | null;
+}
+
+const PROFILES: Record<string, StrokeProfile> = {
+    fine: { smoothing: 0.8, taper: null },
+    marker: { smoothing: 1, taper: null },
+    pen: { smoothing: 0.9, taper: { tip: 0.55, length: 3 } },
+    natural: { smoothing: 1, taper: { tip: 0.35, length: 5 } },
+    brush: { smoothing: 1.2, taper: { tip: 0.08, length: 8 } }
+};
+const profileOf = (type?: string) => PROFILES[type ?? 'natural'] ?? PROFILES.natural;
+
+// Screen pixels
+const SAMPLE_STEP = 2;
+const MAX_SMOOTHING_RADIUS = 10;
+/** Milliseconds of movement averaged at full smoothing. Fast strokes have few, widely spaced samples. */
+const MAX_SMOOTHING_TIME = 25;
+const MAX_RADIUS_GROWTH = 2.5;
+const SPEED_WINDOW = 6;
+const SPEED_RADIUS = 12;
+const CORNER_REACH = 6;
+/** Pixels per millisecond at which the ink is halfway between thick and thin. */
+const HALF_WEIGHT_SPEED = 0.6;
+
+const CORNER_ANGLE = Math.PI * 0.42;
+/** How far smoothing must pull a corner, in smoothing radii, to tell it from a tight loop with tremor. */
+const CORNER_PULL = 0.2;
+/** Distance between fitted curve and samples, as a share of the sample spacing. */
+const FIT_TOLERANCE = 0.05;
+/** A piece that keeps turning tighter than the nib folds over itself, so it is cut this often. */
+const MAX_TIGHT_TURN = Math.PI / 3;
+/** Handle length that makes a cubic follow a quarter of a circle. */
+const QUARTER_ARC = 0.5523;
+
+// --- Refinement ---
+
+export function refineStroke(raw: StrokePoint[], options: RefineOptions): StrokePoint[] {
+    const zoom = Math.max(0.1, options.zoom);
+    const unit = 1 / zoom;
+    const samples = resample(raw, SAMPLE_STEP * unit);
+    if (samples.length < 3) {
+        return samples.map(p => ({ ...p, weight: 0.5 }));
+    }
+
+    const lengths = arcLengths(samples);
+    const speeds = speedsAlong(samples, lengths, zoom);
+    const strength = options.smoothing * profileOf(options.strokeType).smoothing;
+    const slowRadius = strength * MAX_SMOOTHING_RADIUS;
+    const radii = speeds.map(speed =>
+        Math.min(slowRadius * MAX_RADIUS_GROWTH, Math.max(slowRadius, speed * strength * MAX_SMOOTHING_TIME)) * unit
+    );
+    const smoothed = strength > 0 ? smoothPath(samples, lengths, radii, CORNER_REACH * unit) : samples;
+    const weights = inkWeights(samples, speeds, options.hasPressure);
+
+    return smoothed.map((p, i) => ({
+        x: p.x, y: p.y,
+        time: samples[i].time, pressure: samples[i].pressure,
+        weight: weights[i]
+    }));
+}
+
+/** Points at a fixed distance along a centripetal Catmull-Rom spline through the samples. */
+function resample(raw: StrokePoint[], step: number): StrokePoint[] {
+    const points = raw.filter((p, i) => i === 0 || distance(p, raw[i - 1]) > 1e-3);
+    if (points.length < 2) return points;
+
+    const result = [{ ...points[0] }];
+    let previous = points[0];
+    let sinceLast = 0;
+
+    for (let i = 0; i < points.length - 1; i++) {
+        const from = points[i], to = points[i + 1];
+        const [c1, c2] = splineHandles(points[i - 1] ?? from, from, to, points[i + 2] ?? to);
+        const steps = Math.max(1, Math.ceil(distance(from, to) / (step / 4)));
+
+        for (let k = 1; k <= steps; k++) {
+            const t = k / steps;
+            const at = cubicAt([from, c1, c2, to], t);
+            const current = {
+                ...at,
+                time: from.time + (to.time - from.time) * t,
+                pressure: from.pressure + (to.pressure - from.pressure) * t
+            };
+            sinceLast += distance(previous, current);
+            previous = current;
+            if (sinceLast >= step) {
+                result.push(current);
+                sinceLast = 0;
+            }
+        }
+    }
+
+    // The stroke must end where the pointer did
+    if (sinceLast > 0) {
+        if (sinceLast < step / 2 && result.length > 1) result.pop();
+        result.push({ ...points[points.length - 1] });
+    }
+    return result;
+}
+
+function splineHandles(p0: Vec, p1: Vec, p2: Vec, p3: Vec): [Vec, Vec] {
+    const d1 = Math.sqrt(distance(p0, p1)), d2 = Math.sqrt(distance(p1, p2)), d3 = Math.sqrt(distance(p2, p3));
+    const handle = (outer: Vec, near: Vec, far: Vec, a: number): Vec => {
+        if (a < 1e-6) return add(near, scale(subtract(far, near), 1 / 3));
+        const k = 3 * a * (a + d2);
+        const own = 2 * a * a + 3 * a * d2 + d2 * d2;
+        return {
+            x: (a * a * far.x - d2 * d2 * outer.x + own * near.x) / k,
+            y: (a * a * far.y - d2 * d2 * outer.y + own * near.y) / k
+        };
+    };
+    return [handle(p0, p1, p2, d1), handle(p3, p2, p1, d3)];
+}
+
+function arcLengths(points: Vec[]): number[] {
+    const lengths = [0];
+    for (let i = 1; i < points.length; i++) {
+        lengths.push(lengths[i - 1] + distance(points[i], points[i - 1]));
+    }
+    return lengths;
+}
+
+/** Smooths each stretch between corners on its own, so sharp turns stay sharp. */
+function smoothPath(points: Vec[], lengths: number[], radii: number[], cornerReach: number): Vec[] {
+    const result: Vec[] = points.map(p => ({ x: p.x, y: p.y }));
+    const last = points.length - 1;
+    smoothStretch(points, lengths, 0, last, radii, result);
+    const corners = findCorners(points, lengths, cornerReach)
+        .filter(i => distance(points[i], result[i]) > radii[i] * CORNER_PULL);
+    if (corners.length === 0) return result;
+
+    const cuts = [0, ...corners, last];
+    for (let i = 0; i < cuts.length - 1; i++) {
+        smoothStretch(points, lengths, cuts[i], cuts[i + 1], radii, result);
+    }
+    return result;
+}
+
+/** A corner keeps its angle when looked at closely. A curve does not. */
+function findCorners(points: Vec[], lengths: number[], reach: number): number[] {
+    const span = Math.max(2, Math.round(reach / (lengths[lengths.length - 1] / (points.length - 1))));
+    const turn = (i: number, k: number) => {
+        const a = subtract(points[i], points[i - k]), b = subtract(points[i + k], points[i]);
+        return Math.abs(Math.atan2(a.x * b.y - a.y * b.x, dot(a, b)));
+    };
+
+    const corners: number[] = [];
+    let best = -1, bestTurn = 0;
+    for (let i = span; i < points.length - span; i++) {
+        const wide = turn(i, span);
+        const isCorner = wide > CORNER_ANGLE && turn(i, span >> 1) > wide * 0.8;
+        if (isCorner && wide > bestTurn) {
+            best = i;
+            bestTurn = wide;
+        }
+        if (best >= 0 && i - best >= span) {
+            corners.push(best);
+            best = -1;
+            bestTurn = 0;
+        }
+    }
+    if (best >= 0) corners.push(best);
+    return corners;
+}
+
+/** Gaussian-weighted quadratic regression: removes tremor without shrinking loops. */
+function smoothStretch(points: Vec[], lengths: number[], first: number, last: number, radii: number[], out: Vec[]) {
+    if (last - first < 3) return;
+
+    for (let i = first; i <= last; i++) {
+        const radius = radii[i];
+        let from = i;
+        while (from > first && lengths[i] - lengths[from - 1] <= radius * 3) from--;
+        let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+        let x0 = 0, x1 = 0, x2 = 0, y0 = 0, y1 = 0, y2 = 0;
+
+        for (let j = from; j <= last; j++) {
+            const u = (lengths[j] - lengths[i]) / radius;
+            if (u > 3) break;
+            const w = Math.exp(-0.5 * u * u);
+            const wu = w * u, wuu = wu * u;
+            const dx = points[j].x - points[i].x, dy = points[j].y - points[i].y;
+            s0 += w; s1 += wu; s2 += wuu; s3 += wuu * u; s4 += wuu * u * u;
+            x0 += w * dx; x1 += wu * dx; x2 += wuu * dx;
+            y0 += w * dy; y1 += wu * dy; y2 += wuu * dy;
+        }
+
+        // Constant term of the 3x3 normal equations, by Cramer's rule
+        const m0 = s2 * s4 - s3 * s3, m1 = s2 * s3 - s1 * s4, m2 = s1 * s3 - s2 * s2;
+        const det = s0 * m0 + s1 * m1 + s2 * m2;
+        if (Math.abs(det) < 1e-9) continue;
+        out[i] = {
+            x: points[i].x + (x0 * m0 + x1 * m1 + x2 * m2) / det,
+            y: points[i].y + (y0 * m0 + y1 * m1 + y2 * m2) / det
+        };
+    }
+
+    // Both ends stay where the hand put them, and the shift fades out along the stretch
+    const startGap = subtract(points[first], out[first]), endGap = subtract(points[last], out[last]);
+    for (let i = first; i <= last; i++) {
+        const nearStart = Math.exp(-(lengths[i] - lengths[first]) / radii[first]);
+        const nearEnd = Math.exp(-(lengths[last] - lengths[i]) / radii[last]);
+        out[i] = add(out[i], add(scale(startGap, nearStart), scale(endGap, nearEnd)));
+    }
+    out[first] = { x: points[first].x, y: points[first].y };
+    out[last] = { x: points[last].x, y: points[last].y };
+}
+
+/** Screen pixels per millisecond at each point, without the jumps between single samples. */
+function speedsAlong(points: StrokePoint[], lengths: number[], zoom: number): number[] {
+    const reach = SPEED_WINDOW / zoom;
+    let from = 0, to = 0;
+    const speeds = points.map((_, i) => {
+        while (lengths[i] - lengths[from] > reach) from++;
+        while (to < points.length - 1 && lengths[to] - lengths[i] < reach) to++;
+        const elapsed = Math.max(1, points[to].time - points[from].time);
+        return (lengths[to] - lengths[from]) * zoom / elapsed;
+    });
+
+    const radius = SPEED_RADIUS / zoom;
+    let start = 0;
+    return speeds.map((_, i) => {
+        while (lengths[i] - lengths[start] > radius * 3) start++;
+        let sum = 0, total = 0;
+        for (let j = start; j < speeds.length; j++) {
+            const u = (lengths[j] - lengths[i]) / radius;
+            if (u > 3) break;
+            const w = Math.exp(-0.5 * u * u);
+            sum += w * speeds[j];
+            total += w;
+        }
+        return sum / total;
+    });
+}
+
+/** Slow or firm strokes leave more ink. */
+const inkWeights = (points: StrokePoint[], speeds: number[], hasPressure: boolean) => points.map((point, i) => {
+    const bySpeed = 1 / (1 + Math.pow(speeds[i] / HALF_WEIGHT_SPEED, 1.5));
+    return hasPressure ? 0.8 * Math.pow(point.pressure, 0.7) + 0.2 * bySpeed : bySpeed;
+});
+
+// --- Shape ---
+
+/** Closed contours, all with the same winding, to be filled together with the nonzero rule. */
+export function buildStrokeShape(stroke: Stroke, { fitted = true } = {}): Contour[] {
+    const points = stroke.points.filter((p, i, all) => i === 0 || distance(p, all[i - 1]) > 1e-6);
+    if (points.length === 0) return [];
+    if (points.length === 1) return [circle(points[0], stroke.maxWidth / 2)];
+
+    const lengths = arcLengths(points);
+    const total = lengths[lengths.length - 1];
+    const spacing = total / (points.length - 1);
+    const halfWidths = points.map((p, i) => thicknessAt(stroke, p, lengths[i], total) / 2);
+    const tolerance = fitted ? spacing * FIT_TOLERANCE : 0;
+
+    const cuts = [0, ...findTightTurns(points, halfWidths, spacing), points.length - 1];
+    return cuts.slice(1).map((end, i) =>
+        outline(points.slice(cuts[i], end + 1), halfWidths.slice(cuts[i], end + 1), tolerance)
+    );
+}
+
+function thicknessAt(stroke: Stroke, point: StrokePoint, position: number, total: number): number {
+    const { minWidth, maxWidth } = stroke;
+    const width = minWidth + (maxWidth - minWidth) * (point.weight ?? 0.5);
+    const { taper } = profileOf(stroke.strokeType);
+    if (!taper || minWidth === maxWidth) return width;
+
+    // Short strokes taper less: a nib that grew faster than it moves would not leave a clean edge
+    const fullReach = taper.length * maxWidth;
+    const reach = Math.min(fullReach, total * 0.4);
+    const depth = (1 - taper.tip) * (reach / fullReach);
+    const progress = Math.min(1, Math.min(position, total - position) / reach);
+    return width * (1 - depth * (1 - Math.sin(progress * Math.PI / 2)));
+}
+
+/** Points where the path turns tighter than the nib. Cutting there gives a round join. */
+function findTightTurns(points: Vec[], halfWidths: number[], spacing: number): number[] {
+    const turns = points.map((p, i) => {
+        if (i === 0 || i === points.length - 1) return 0;
+        const a = subtract(p, points[i - 1]), b = subtract(points[i + 1], p);
+        return Math.abs(Math.atan2(a.x * b.y - a.y * b.x, dot(a, b)));
+    });
+
+    const cuts: number[] = [];
+    let turned = 0;
+    for (let i = 1; i < points.length - 1; i++) {
+        turned += turns[i];
+        if (turns[i] * halfWidths[i] < spacing) continue;
+        const reach = Math.max(1, Math.round(halfWidths[i] / spacing / 2));
+        const nearby = turns.slice(Math.max(0, i - reach), i + reach + 1);
+        const lastCut = cuts[cuts.length - 1] ?? -Infinity;
+        const isSharpest = turns[i] >= Math.max(...nearby) && i - lastCut >= reach;
+        if (isSharpest || turned > MAX_TIGHT_TURN) {
+            cuts.push(i);
+            turned = 0;
+        }
+    }
+    return cuts;
+}
+
+function outline(points: Vec[], halfWidths: number[], tolerance: number): Contour {
+    const last = points.length - 1;
+    const tangents = points.map((_, i) => normalize(subtract(points[Math.min(last, i + 1)], points[Math.max(0, i - 1)])));
+    const normals = tangents.map(t => ({ x: -t.y, y: t.x }));
+    const left = offsetSide(points, normals, tangents, halfWidths, 1);
+    const right = offsetSide(points, normals, tangents, halfWidths, -1).reverse();
+
+    return {
+        start: left[0],
+        segments: [
+            ...trace(left, tolerance),
+            ...halfCircle(points[last], normals[last], tangents[last], halfWidths[last]),
+            ...trace(right, tolerance),
+            ...halfCircle(points[0], scale(normals[0], -1), scale(tangents[0], -1), halfWidths[0])
+        ]
+    };
+}
+
+/** One edge of the stroke. Drops the points that run backwards inside a tight turn. */
+function offsetSide(points: Vec[], normals: Vec[], tangents: Vec[], halfWidths: number[], side: 1 | -1): Vec[] {
+    const at = (i: number) => add(points[i], scale(normals[i], side * halfWidths[i]));
+    const last = points.length - 1;
+    const edge = [at(0)];
+    for (let i = 1; i < last; i++) {
+        const next = at(i);
+        if (dot(subtract(next, edge[edge.length - 1]), tangents[i]) > 0) edge.push(next);
+    }
+    const end = at(last);
+    while (edge.length > 1 && dot(subtract(end, edge[edge.length - 1]), tangents[last]) <= 0) edge.pop();
+    edge.push(end);
+    return edge;
+}
+
+const trace = (points: Vec[], tolerance: number): Contour['segments'] =>
+    tolerance > 0 ? fitCubics(points, tolerance) : points.slice(1).map(p => [p] as [Vec]);
+
+/** Half a circle from `center + from * radius`, passing through `center + towards * radius`. */
+function halfCircle(center: Vec, from: Vec, towards: Vec, radius: number): CubicSegment[] {
+    const at = (a: number, b: number) => add(center, add(scale(from, a * radius), scale(towards, b * radius)));
+    return [
+        [at(1, QUARTER_ARC), at(QUARTER_ARC, 1), at(0, 1)],
+        [at(-QUARTER_ARC, 1), at(-1, QUARTER_ARC), at(-1, 0)]
+    ];
+}
+
+function circle(center: Vec, radius: number): Contour {
+    const x = { x: 1, y: 0 }, y = { x: 0, y: 1 };
+    return {
+        start: add(center, scale(x, radius)),
+        segments: [...halfCircle(center, x, y, radius), ...halfCircle(center, scale(x, -1), scale(y, -1), radius)]
+    };
+}
+
+// --- Output ---
+
+export const inkOf = (stroke: Stroke) => stroke.penColor || stroke.color || '#000000';
+
+/** Fills the contours with the context's current transform. */
+export function fillShape(ctx: CanvasRenderingContext2D, contours: Contour[], color: string) {
+    ctx.beginPath();
+    contours.forEach(({ start, segments }) => {
+        ctx.moveTo(start.x, start.y);
+        segments.forEach(segment => {
+            if (segment.length === 1) ctx.lineTo(segment[0].x, segment[0].y);
+            else ctx.bezierCurveTo(segment[0].x, segment[0].y, segment[1].x, segment[1].y, segment[2].x, segment[2].y);
+        });
+        ctx.closePath();
+    });
+    ctx.fillStyle = color;
+    ctx.fill('nonzero');
+}
+
+export const paintStroke = (ctx: CanvasRenderingContext2D, stroke: Stroke) =>
+    fillShape(ctx, buildStrokeShape(stroke), inkOf(stroke));
+
+/** Same shape as `paintStroke`, as an SVG `<path>`. */
+export function strokeToSvg(stroke: Stroke, placement: Placement): string {
+    const contours = buildStrokeShape(stroke);
+    if (contours.length === 0) return '';
+
+    const format = (value: number) => String(Math.round(value * 100) / 100);
+    const pair = (p: Vec) => `${format(p.x * placement.scale + placement.x)} ${format(p.y * placement.scale + placement.y)}`;
+    const d = contours.map(({ start, segments }) =>
+        `M${pair(start)}${segments.map(s => (s.length === 1 ? 'L' : 'C') + s.map(pair).join(' ')).join('')}Z`
+    ).join('');
+    return `<path d="${d}" ${svgFill(inkOf(stroke))}/>`;
+}
+
+/** Opacity goes in its own attribute: several vector editors do not read rgba(). */
+function svgFill(color: string): string {
+    const match = color.match(/^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\s*\)$/);
+    if (!match) return `fill="${color === 'transparent' ? 'none' : color}"`;
+    const hex = match.slice(1, 4).map(v => Number(v).toString(16).padStart(2, '0')).join('');
+    return `fill="#${hex}"${match[4] === undefined ? '' : ` fill-opacity="${match[4]}"`}`;
+}
