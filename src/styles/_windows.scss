@@ -321,6 +321,45 @@
     gap: var(--space-5);
 }
 
+.import-colors {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+
+// Pressed: the colour stays. Not pressed: it is crossed out and its parts are gone
+.import-color {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--swatch);
+    cursor: pointer;
+
+    &:not(.active) {
+        background: linear-gradient(to top right, transparent calc(50% - 1px), var(--fg-muted) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px));
+
+        &::after {
+            content: '';
+            position: absolute;
+            right: -3px;
+            bottom: -3px;
+            width: 12px;
+            height: 12px;
+            border: 1px solid var(--border-strong);
+            border-radius: 50%;
+            background: var(--swatch);
+        }
+    }
+
+    @media (pointer: coarse) {
+        width: 44px;
+        height: 44px;
+    }
+}
+
 .apply-btn {
     width: 100%;
     min-height: 44px;

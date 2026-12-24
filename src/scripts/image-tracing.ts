@@ -1,28 +1,23 @@
 /**
- * Turns the ink of an image into filled vector shapes, by their outline.
+ * Turns an image into filled vector shapes, by their outline.
  *
- * 1. Ink map: how far each pixel is from the paper around it, cut halfway between ink and paper.
- * 2. Outlines: the exact edge of each region and its holes, placed between pixels by their ink.
- * 3. Curves: each outline as straight lines, corners and Bézier curves (`contour-fitting.ts`).
+ * 1. Ink: how much of each pixel is ink, and of which colour (`ink-map.ts`).
+ * 2. Detail: small images are enlarged so that, drawn again at their size, they give the same pixels.
+ * 3. Outlines: the edge of each region and its holes, placed between pixels.
+ * 4. Curves: each outline as straight lines, corners and Bézier curves (`contour-fitting.ts`).
  *
- * It keeps any shape as drawn: logos, lettering, handwriting and signatures.
+ * Every value comes from the image. The only choice is which of its colours to leave out.
  */
 import { fitOutline } from '@/scripts/contour-fitting';
 import type { Vec } from '@/scripts/curve-fitting';
+import { readInk, type ColorMap } from '@/scripts/ink-map';
 import type { Stroke } from '@/scripts/stroke-engine';
 
-export interface TraceOptions {
-    /** 0 keeps only the darkest ink, 100 also the faintest. */
-    sensitivity: number;
-    /** 0 keeps every speck, 100 only large marks. */
-    cleanup: number;
-    /** How many times the image was enlarged, or 1. */
-    enlargement: number;
-}
-
 export interface TraceResult {
-    /** In image pixels, each with the average colour of its ink. */
+    /** In image pixels. Colours that touch overlap a little, so no gap shows between them. */
     strokes: Stroke[];
+    /** Every colour found, the ones left out too, larger areas first. */
+    colors: string[];
     /** Some shapes were left out because the image had too many. */
     isTruncated: boolean;
 }
@@ -32,179 +27,197 @@ interface Grid {
     height: number;
 }
 
+interface Region {
+    outlines: Vec[][];
+    color: string;
+    size: number;
+}
+
 export const MAX_TRACED_STROKES = 1500;
 
-const BACKGROUND_TILES = 24;
-/** Below this difference with the paper, out of 255, there is only noise. */
-const MIN_INK_DIFFERENCE = 20;
-const TRANSPARENT_SHARE = 0.02;
-/** Holes up to this many pixels are gaps in the ink, not part of the drawing. */
-const MAX_GAP_AREA = 12;
+/** Side up to which small images are enlarged. */
+const DETAIL_SIDE = 2000;
+const MAX_ENLARGE = 6;
+const DETAIL_PASSES = 10;
+/** Smallest shape that is kept, in pixels of the image. Photos have specks. */
+const MIN_AREA = 0.6;
+const MIN_PHOTO_AREA = 9;
+/** Colours of a photo closer than this, out of 441, are the same ink. */
+const SAME_INK = 72;
+/** Paper around the image, so that no shape touches the limit. */
+const MARGIN = 2;
 
 /** Neighbours in clockwise order, starting at the top. */
 const RING: [number, number][] = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
 
-export function traceImage(image: ImageData, options: TraceOptions): TraceResult {
-    const grid = { width: image.width, height: image.height };
-    const ink = inkMap(image);
-    const threshold = inkThreshold(ink, options.sensitivity);
-    const mask = Uint8Array.from(ink, value => (value > threshold ? 1 : 0));
-    clearBorder(mask, grid);
-    removeSmallRegions(mask, grid, 1, Math.max(2, (options.cleanup / 2) ** 2));
-    removeSmallRegions(mask, grid, 0, MAX_GAP_AREA);
+/** `excluded` are colours of an earlier result for the same image. */
+export function traceImage(image: ImageData, excluded: string[] = []): TraceResult {
+    const { coverage, colors } = readInk(image);
+    const small = { width: image.width + MARGIN * 2, height: image.height + MARGIN * 2 };
+    const factor = Math.max(1, Math.min(MAX_ENLARGE, Math.floor(DETAIL_SIDE / Math.max(image.width, image.height))));
+    const large = { width: small.width * factor, height: small.height * factor };
 
-    const sizes: number[] = [];
-    forEachRegion(mask, grid, 1, pixels => sizes.push(pixels.length));
-    const isTruncated = sizes.length > MAX_TRACED_STROKES;
-    const minSize = isTruncated ? sizes.sort((a, b) => b - a)[MAX_TRACED_STROKES - 1] : 0;
+    const padded = addMargin(coverage, image);
+    const ink = colors ? sharpen(padded, small, factor) : enlarge(padded, small, factor);
+    const minSize = (colors ? MIN_AREA : MIN_PHOTO_AREA) * factor ** 2;
 
-    const strokes: Stroke[] = [];
-    const walk = outlineWalker(mask, ink, threshold, grid);
-    forEachRegion(mask, grid, 1, pixels => {
-        if (pixels.length < minSize || strokes.length >= MAX_TRACED_STROKES) return;
-        strokes.push(toShape(walk(pixels), options.enlargement, averageColor(pixels, ink, image)));
-    });
-    return { strokes, isTruncated };
-}
-
-// --- Ink ---
-
-/** 0 is paper, 255 the strongest ink. Works for dark ink on light paper, the opposite, and transparent images. */
-function inkMap({ data, width, height }: ImageData): Uint8Array {
-    const count = width * height;
-    const ink = new Uint8Array(count);
-
-    let transparent = 0;
-    for (let i = 0; i < count; i++) if (data[i * 4 + 3] < 128) transparent++;
-    if (transparent > count * TRANSPARENT_SHARE) {
-        for (let i = 0; i < count; i++) ink[i] = data[i * 4 + 3];
-        return blur(ink, width, height);
+    let regions: Region[] = [];
+    let found: string[];
+    if (colors) {
+        found = colorsBySize(colors).map(label => toHex(colors.palette[label]));
+        colorLayers(colors, excluded).forEach(({ color, area }) => {
+            const field = area ? enlarge(addMargin(area, image), small, factor) : ink;
+            if (area) for (let i = 0; i < field.length; i++) field[i] = Math.min(field[i], ink[i]);
+            collectRegions(field, large, minSize, () => color, regions);
+        });
+    } else {
+        collectRegions(ink, large, minSize, pixels => averageColor(pixels, ink, large, factor, image), regions);
+        found = unifyColors(regions);
+        regions = regions.filter(({ color }) => !excluded.includes(color));
     }
 
-    // On light paper the weakest channel tells every colour of ink apart, yellow included
-    const isDark = isPaperDark(data, width, height);
-    const level = new Uint8Array(count);
-    for (let i = 0; i < count; i++) {
-        const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
-        level[i] = isDark ? 255 - Math.max(r, g, b) : Math.min(r, g, b);
-    }
-
-    const paperRow = paperLevels(level, width, height);
-    for (let y = 0; y < height; y++) {
-        const paper = paperRow(y);
-        for (let x = 0, i = y * width; x < width; x++, i++) {
-            const difference = paper[x] - level[i];
-            if (difference > 0) ink[i] = difference;
-        }
-    }
-    return blur(ink, width, height);
-}
-
-function isPaperDark(data: Uint8ClampedArray, width: number, height: number): boolean {
-    const levels: number[] = [];
-    const sample = (x: number, y: number) => {
-        const i = (y * width + x) * 4;
-        levels.push(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-    };
-    for (let x = 0; x < width; x++) { sample(x, 0); sample(x, height - 1); }
-    for (let y = 0; y < height; y++) { sample(0, y); sample(width - 1, y); }
-    levels.sort((a, b) => a - b);
-    return levels[levels.length >> 1] < 110;
-}
-
-/** Brightness of the paper along each row, so that shadows in a photo do not count as ink. */
-function paperLevels(level: Uint8Array, width: number, height: number) {
-    const size = Math.max(8, Math.ceil(Math.max(width, height) / BACKGROUND_TILES));
-    const columns = Math.ceil(width / size), rows = Math.ceil(height / size);
-    const tiles = new Float32Array(columns * rows);
-    const histogram = new Uint32Array(256);
-
-    for (let row = 0; row < rows; row++) {
-        for (let column = 0; column < columns; column++) {
-            histogram.fill(0);
-            let total = 0;
-            for (let y = row * size; y < Math.min(height, (row + 1) * size); y++) {
-                for (let x = column * size; x < Math.min(width, (column + 1) * size); x++) {
-                    histogram[level[y * width + x]]++;
-                    total++;
-                }
-            }
-            let seen = 0, value = 255;
-            while (value > 0 && (seen += histogram[value]) < total * 0.25) value--;
-            tiles[row * columns + column] = value;
-        }
-    }
-
-    // A tile full of ink takes the paper of the tiles around it
-    const tileAt = (values: Float32Array, column: number, row: number) =>
-        values[Math.max(0, Math.min(rows - 1, row)) * columns + Math.max(0, Math.min(columns - 1, column))];
-    const paper = tiles.map((_, i) => {
-        const column = i % columns, row = Math.floor(i / columns);
-        return Math.max(tiles[i], ...RING.map(([dx, dy]) => tileAt(tiles, column + dx, row + dy)));
-    });
-
-    const line = new Float32Array(width);
-    return (y: number) => {
-        const v = y / size - 0.5, row = Math.floor(v), fy = v - row;
-        const blended = Array.from({ length: columns }, (_, column) =>
-            tileAt(paper, column, row) * (1 - fy) + tileAt(paper, column, row + 1) * fy);
-        for (let x = 0; x < width; x++) {
-            const u = Math.max(0, Math.min(columns - 1, x / size - 0.5));
-            const column = Math.floor(u), next = Math.min(columns - 1, column + 1);
-            line[x] = blended[column] + (blended[next] - blended[column]) * (u - column);
-        }
-        return line;
+    const isTruncated = regions.length > MAX_TRACED_STROKES;
+    const limit = isTruncated ? regions.map(({ size }) => size).sort((a, b) => b - a)[MAX_TRACED_STROKES - 1] : 0;
+    return {
+        strokes: regions.filter(({ size }) => size >= limit).slice(0, MAX_TRACED_STROKES)
+            .map(region => toShape(region, factor)),
+        colors: found,
+        isTruncated
     };
 }
 
-/** 3x3 binomial filter: evens out noise and jagged edges. */
-function blur(source: Uint8Array, width: number, height: number): Uint8Array {
-    const rows = new Uint16Array(source.length);
-    const result = new Uint8Array(source.length);
+// --- Detail ---
+
+function addMargin(values: Float32Array, { width, height }: Grid): Float32Array {
+    const result = new Float32Array((width + MARGIN * 2) * (height + MARGIN * 2));
     for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const i = y * width + x;
-            rows[i] = source[x > 0 ? i - 1 : i] + 2 * source[i] + source[x < width - 1 ? i + 1 : i];
-        }
-    }
-    for (let i = 0; i < source.length; i++) {
-        const above = i >= width ? i - width : i, below = i < source.length - width ? i + width : i;
-        result[i] = (rows[above] + 2 * rows[i] + rows[below]) / 16;
+        result.set(values.subarray(y * width, (y + 1) * width), (y + MARGIN) * (width + MARGIN * 2) + MARGIN);
     }
     return result;
 }
 
-/** Level that separates ink from paper. */
-function inkThreshold(ink: Uint8Array, sensitivity: number): number {
-    return Math.min(250, Math.max(MIN_INK_DIFFERENCE, otsuThreshold(ink) * 2 ** ((50 - sensitivity) / 25)));
-}
-
-/** Halfway between the two groups that best split the histogram: where the edge of a blurred shape is. */
-function otsuThreshold(values: Uint8Array): number {
-    const histogram = new Float64Array(256);
-    for (let i = 0; i < values.length; i++) histogram[values[i]]++;
-    let sum = 0;
-    for (let v = 0; v < 256; v++) sum += v * histogram[v];
-
-    let below = 0, sumBelow = 0, best = 0, threshold = 0;
-    for (let v = 0; v < 256; v++) {
-        below += histogram[v];
-        sumBelow += v * histogram[v];
-        const above = values.length - below;
-        if (below === 0 || above === 0) continue;
-        const paper = sumBelow / below, inked = (sum - sumBelow) / above;
-        const gap = paper - inked;
-        const variance = below * above * gap * gap;
-        if (variance > best) { best = variance; threshold = (paper + inked) / 2; }
+/** Bilinear enlargement by a whole factor. */
+function enlarge(values: Float32Array, { width, height }: Grid, factor: number): Float32Array {
+    if (factor === 1) return values.slice();
+    const largeWidth = width * factor;
+    const result = new Float32Array(largeWidth * height * factor);
+    const row = new Float32Array(width);
+    for (let y = 0; y < height * factor; y++) {
+        const v = Math.max(0, Math.min(height - 1, (y + 0.5) / factor - 0.5));
+        const top = Math.floor(v), bottom = Math.min(height - 1, top + 1), fy = v - top;
+        for (let x = 0; x < width; x++) row[x] = values[top * width + x] * (1 - fy) + values[bottom * width + x] * fy;
+        for (let x = 0; x < largeWidth; x++) {
+            const u = Math.max(0, Math.min(width - 1, (x + 0.5) / factor - 0.5));
+            const left = Math.floor(u), right = Math.min(width - 1, left + 1);
+            result[y * largeWidth + x] = row[left] + (row[right] - row[left]) * (u - left);
+        }
     }
-    return threshold;
+    return result;
 }
 
-/** The later steps look at the neighbours of every ink pixel without checking the limits. */
-function clearBorder(mask: Uint8Array, { width, height }: Grid) {
-    mask.fill(0, 0, width);
-    mask.fill(0, (height - 1) * width);
-    for (let y = 0; y < height; y++) mask[y * width] = mask[(y + 1) * width - 1] = 0;
+/**
+ * Enlarges the ink and corrects it until its shapes cover each original pixel as much as the
+ * image says. That recovers the corners and thin lines that plain enlarging rounds off.
+ */
+function sharpen(coverage: Float32Array, grid: Grid, factor: number): Float32Array {
+    let ink = enlarge(coverage, grid, factor);
+    if (factor === 1) return ink;
+    const width = grid.width * factor;
+    const missing = new Float32Array(coverage.length);
+    for (let pass = 0; pass < DETAIL_PASSES; pass++) {
+        missing.fill(0);
+        for (let i = 0; i < ink.length; i++) {
+            // Almost a hard edge, as it will be drawn
+            const drawn = Math.max(0, Math.min(1, (ink[i] - 0.5) * factor + 0.5));
+            const x = i % width, y = (i - x) / width;
+            missing[Math.floor(y / factor) * grid.width + Math.floor(x / factor)] += drawn;
+        }
+        for (let i = 0; i < missing.length; i++) missing[i] = coverage[i] - missing[i] / factor ** 2;
+        const correction = enlarge(missing, grid, factor);
+        for (let i = 0; i < ink.length; i++) ink[i] += correction[i];
+        ink = soften(ink, width);
+    }
+    return ink;
+}
+
+/** Light 3x3 average, that keeps the edges from getting jagged. */
+function soften(values: Float32Array, width: number): Float32Array {
+    const rows = values.slice(), result = values.slice();
+    for (let i = 1; i < values.length - 1; i++) rows[i] = (values[i - 1] + 2 * values[i] + values[i + 1]) / 4;
+    for (let i = width; i < values.length - width; i++) result[i] = (rows[i - width] + 2 * rows[i] + rows[i + width]) / 4;
+    return result;
+}
+
+// --- Colours ---
+
+function colorsBySize({ palette, first }: ColorMap): number[] {
+    const sizes = palette.map(() => 0);
+    first.forEach(label => { if (label >= 0) sizes[label]++; });
+    return palette.map((_, k) => k).filter(k => sizes[k] > 0).sort((a, b) => sizes[b] - sizes[a]);
+}
+
+/** What each colour covers, larger areas first. `area` is null when the image has only one. */
+function colorLayers(colors: ColorMap, excluded: string[]): { color: string; area: Float32Array | null }[] {
+    const { palette, first, second, share } = colors;
+    const all = colorsBySize(colors);
+    const order = all.filter(label => !excluded.includes(toHex(palette[label])));
+    if (all.length < 2) return order.map(label => ({ color: toHex(palette[label]), area: null }));
+
+    const rank = palette.map((_, k) => order.indexOf(k));
+    return order.map((label, position) => ({
+        color: toHex(palette[label]),
+        // It goes on under the colours drawn after it
+        area: Float32Array.from(first, (a, i) => {
+            const b = second[i];
+            const isOver = (k: number) => k >= 0 && rank[k] > position;
+            const own = (a === label ? share[i] : 0) + (b === label ? 1 - share[i] : 0);
+            return own > 0 && isOver(a === label ? b : a) ? 1 : own;
+        })
+    }));
+}
+
+/** Pieces of the same ink differ a little in a photo. Gives them one colour and returns the colours left. */
+function unifyColors(regions: Region[]): string[] {
+    const found: string[] = [];
+    const parse = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16));
+    [...regions].sort((a, b) => b.size - a.size).forEach(region => {
+        const color = parse(region.color);
+        const match = found.find(other => Math.hypot(...parse(other).map((value, k) => value - color[k])) <= SAME_INK);
+        if (match) region.color = match;
+        else found.push(region.color);
+    });
+    return found;
+}
+
+const toHex = (color: number[]) => `#${color.map(value => Math.round(value).toString(16).padStart(2, '0')).join('')}`;
+
+/** Colour of the half of the region with the most ink: the edges are mixed with paper. */
+function averageColor(pixels: Int32Array, ink: Float32Array, { width }: Grid, factor: number, image: ImageData): string {
+    const levels = Float32Array.from(pixels, i => ink[i]).sort();
+    const median = levels[levels.length >> 1];
+    const sum = [0, 0, 0];
+    let count = 0;
+    pixels.forEach(i => {
+        if (ink[i] < median) return;
+        const x = Math.floor((i % width) / factor) - MARGIN, y = Math.floor(Math.floor(i / width) / factor) - MARGIN;
+        const pixel = (Math.max(0, Math.min(image.height - 1, y)) * image.width + Math.max(0, Math.min(image.width - 1, x))) * 4;
+        for (let channel = 0; channel < 3; channel++) sum[channel] += image.data[pixel + channel];
+        count++;
+    });
+    return toHex(sum.map(value => value / count));
+}
+
+// --- Regions ---
+
+function collectRegions(
+    field: Float32Array, grid: Grid, minSize: number,
+    colorOf: (pixels: Int32Array) => string, regions: Region[]
+) {
+    const mask = Uint8Array.from(field, value => (value > 0.5 ? 1 : 0));
+    removeSmallRegions(mask, grid, 1, minSize);
+    removeSmallRegions(mask, grid, 0, minSize);
+    const walk = outlineWalker(mask, field, grid);
+    forEachRegion(mask, grid, 1, pixels => regions.push({ outlines: walk(pixels), color: colorOf(pixels), size: pixels.length }));
 }
 
 /** Calls `visit` with the pixels of each connected region of `value`. Expects a border without ink. */
@@ -253,15 +266,15 @@ function removeSmallRegions(mask: Uint8Array, grid: Grid, value: 0 | 1, minArea:
  * Returns a function that gives the outlines of a region. The outer one and the holes turn in
  * opposite directions, so the nonzero rule leaves the holes empty.
  */
-function outlineWalker(mask: Uint8Array, ink: Uint8Array, threshold: number, { width }: Grid) {
+function outlineWalker(mask: Uint8Array, field: Float32Array, { width }: Grid) {
     /** Steps up, right, down and left. */
     const steps = [-width, 1, width, -1];
     /** One bit per side of each pixel. */
     const visited = new Uint8Array(mask.length);
 
-    /** Where the ink crosses the threshold between an ink pixel and the paper pixel next to it. */
+    /** Where the ink drops to one half between an ink pixel and the paper pixel next to it. */
     const edgePoint = (pixel: number, side: number): Vec => {
-        const inside = ink[pixel] - threshold, outside = threshold - ink[pixel + steps[side]];
+        const inside = field[pixel] - 0.5, outside = 0.5 - field[pixel + steps[side]];
         // Both are positive, unless the cleaning changed one of the pixels
         const share = inside > 0 && outside >= 0 ? inside / (inside + outside) : 0.5;
         const [dx, dy] = RING[side * 2];
@@ -299,30 +312,17 @@ function outlineWalker(mask: Uint8Array, ink: Uint8Array, threshold: number, { w
 /** Outlines shorter than this, in pixels, are small lettering, where every pixel counts. */
 const SMALL_OUTLINE = 400;
 
-function toShape(outlines: Vec[][], enlargement: number, color: string): Stroke {
+function toShape({ outlines, color }: Region, factor: number): Stroke {
     const fitted = outlines.map(outline =>
         // An enlarged image has steps several pixels wide along its edges
-        fitOutline(outline, Math.max(1, Math.min(enlargement / 2, outline.length / SMALL_OUTLINE))));
+        fitOutline(outline, Math.max(1, Math.min(factor / 2, outline.length / SMALL_OUTLINE))));
     return {
-        points: fitted.flatMap(({ points }) => points.map(point => ({ ...point, time: 0, pressure: 0.5 }))),
+        points: fitted.flatMap(({ points }) => points.map(({ x, y }) =>
+            ({ x: x / factor - MARGIN, y: y / factor - MARGIN, time: 0, pressure: 0.5 }))),
         minWidth: 0,
         maxWidth: 0,
         penColor: color,
         color,
         outline: fitted.map(({ commands }) => commands).join('')
     };
-}
-
-/** Colour of the half of the region with the most ink: the edges are mixed with paper. */
-function averageColor(pixels: Int32Array, ink: Uint8Array, { data }: ImageData): string {
-    const levels = Uint8Array.from(pixels, i => ink[i]).sort();
-    const median = levels[levels.length >> 1];
-    const sum = [0, 0, 0];
-    let count = 0;
-    pixels.forEach(i => {
-        if (ink[i] < median) return;
-        for (let channel = 0; channel < 3; channel++) sum[channel] += data[i * 4 + channel];
-        count++;
-    });
-    return `#${sum.map(value => Math.round(value / count).toString(16).padStart(2, '0')).join('')}`;
 }
