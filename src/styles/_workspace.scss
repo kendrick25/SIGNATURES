@@ -58,11 +58,6 @@
     cursor: crosshair;
     transform-origin: 0 0;
     will-change: transform;
-
-    // Matches CANVAS_MARGIN in state.ts
-    &.clipped #signatureCanvas {
-        clip-path: inset(400px);
-    }
 }
 
 .canvas-background,

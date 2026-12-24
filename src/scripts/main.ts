@@ -7,7 +7,7 @@ import {
     workspace, selectionBox,
     sidePanel, lastBaseColor, setAlpha,
     container, canvas, selectionCanvas, colorLayer, setWorkspaceScale, customColors,
-    favoriteColors, setFavoriteColors, setExportQuality, setExportDpi, setExportFormat, setExportAction, setExportClipOutOfBounds, setViewClipOutOfBounds, setShowGrid, setExportScale, setExportMargin, setExportPreset, CANVAS_MARGIN,
+    favoriteColors, setFavoriteColors, setExportQuality, setExportDpi, setExportFormat, setExportAction, setExportClipOutOfBounds, setViewClipOutOfBounds, setShowGrid, setExportScale, setExportMargin, setExportPreset,
     setCanvasBorderStyle, setCanvasBorderColor, setBorderOpacity, setBgOpacity, setRadiusUnit, setBorderOffset,
     savePreference
 } from '@/scripts/state';
@@ -24,6 +24,7 @@ import {
     updateWorkspaceTransform, syncSizeValues,
     recenterCanvas, resizeCanvas, autoAdjustCanvas, fitSheetToViewport
 } from '@/scripts/workspace';
+import { paintSheet } from '@/scripts/sheet-view';
 import { renderUIComponents, updateGlobalReferences, createIcons, updateLanguage, translate, UI_CONFIG } from '@/scripts/data';
 import { updateSelectedBounds, getSelectedDataBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { pageRouter } from '@/scripts/router';
@@ -92,21 +93,10 @@ export function initAppLogic() {
         const originalCreatePoint = (signaturePad as any)._createPoint;
         if (typeof originalCreatePoint === 'function') {
             (signaturePad as any)._createPoint = function (x: number, y: number, pressure: number) {
+                const { x: sheetX, y: sheetY } = getCanvasCoordinates({ clientX: x, clientY: y });
+                // SignaturePad subtracts the position of its canvas, so it is added here
                 const rect = canvas.getBoundingClientRect();
-                // Definitive scale factor: realized screen width / logical layout width
-                const s = rect.width / (canvas.clientWidth || 1);
-
-                // 1. Convert screen to logical canvas coordinates (0 to HUGE)
-                const logicalXHuge = (x - rect.left) / (s || 1);
-                const logicalYHuge = (y - rect.top) / (s || 1);
-
-                // 2. Subtract margin so (0,0) is at container top-left
-                const logicalX = logicalXHuge - CANVAS_MARGIN;
-                const logicalY = logicalYHuge - CANVAS_MARGIN;
-
-                // 3. SignaturePad internally subtracts rect.left, 
-                // so we pass rect.left + logical coord to counteract it.
-                return originalCreatePoint.call(this, rect.left + logicalX, rect.top + logicalY, pressure);
+                return originalCreatePoint.call(this, rect.left + sheetX, rect.top + sheetY, pressure);
             };
         }
 
@@ -796,7 +786,7 @@ function attachControlListeners() {
 }
 
 export function updateWorkspaceView() {
-    if (container) container.classList.toggle('clipped', State.viewClipOutOfBounds);
+    paintSheet();
     if (workspace) workspace.classList.toggle('show-grid', State.showGrid);
 }
 
@@ -1470,8 +1460,7 @@ function handlePointerDown(e: PointerEvent) {
         const clickedInsideSelection = (cx >= bounds.minX && cx <= bounds.maxX && cy >= bounds.minY && cy <= bounds.maxY);
         const data = signaturePad.toData();
         let clickedStrokeIdx = -1;
-        const rect = canvas.getBoundingClientRect();
-        const actualScaleX = rect.width / canvas.offsetWidth || 1;
+        const actualScaleX = State.workspaceScale;
 
         for (let i = data.length - 1; i >= 0; i--) {
             const stroke = data[i];
@@ -1730,8 +1719,7 @@ function handleKeyDown(e: KeyboardEvent) {
 
 function findStrokesInArea(x1: number, y1: number, x2: number, y2: number, shift: boolean, ctrl: boolean) {
     const data = signaturePad.toData(), found: number[] = [];
-    const rect = canvas.getBoundingClientRect();
-    const actualScaleX = rect.width / (canvas.offsetWidth || 1);
+    const actualScaleX = State.workspaceScale;
     const isClick = (Math.abs(x2 - x1) * actualScaleX) < 5 && (Math.abs(y2 - y1) * actualScaleX) < 5;
     const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
     function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number) {

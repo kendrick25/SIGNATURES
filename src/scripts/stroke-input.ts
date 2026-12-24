@@ -1,6 +1,7 @@
 /** Pointer capture and live drawing. Replaces signature_pad's own sampling and brush. */
 import type SignaturePad from 'signature_pad';
-import { CANVAS_MARGIN, State, container, ratio, sctx } from '@/scripts/state';
+import { State, sctx } from '@/scripts/state';
+import { clipToSheet, useSheetUnits } from '@/scripts/sheet-view';
 import { buildStrokeShape, fillShape, inkOf, refineStroke, type Contour, type Stroke } from '@/scripts/stroke-engine';
 
 /** Screen pixels between stored samples. */
@@ -79,13 +80,9 @@ function drawLiveStroke(stroke: LiveStroke) {
     );
 
     sctx.save();
-    sctx.setTransform(ratio, 0, 0, ratio, CANVAS_MARGIN * ratio, CANVAS_MARGIN * ratio);
+    useSheetUnits(sctx);
     if (dirtyArea) sctx.clearRect(dirtyArea.x, dirtyArea.y, dirtyArea.width, dirtyArea.height);
-    if (State.viewClipOutOfBounds) {
-        sctx.beginPath();
-        sctx.rect(0, 0, container.clientWidth, container.clientHeight);
-        sctx.clip();
-    }
+    clipToSheet(sctx);
     fillShape(sctx, shape, inkOf(stroke));
     sctx.restore();
     dirtyArea = boundsOf(shape);
@@ -98,6 +95,6 @@ function boundsOf(shape: Contour[]): DirtyArea | null {
         maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
     }));
     if (minX === Infinity) return null;
-    const pad = 2;
+    const pad = 2 / State.workspaceScale;
     return { x: minX - pad, y: minY - pad, width: maxX - minX + pad * 2, height: maxY - minY + pad * 2 };
 }

@@ -407,17 +407,22 @@ function circle(center: Vec, radius: number): Contour {
 
 export const inkOf = (stroke: Stroke) => stroke.penColor || stroke.color || '#000000';
 
+/** Adds the contours to a canvas context or a Path2D. */
+export function traceShape(target: CanvasPath, contours: Contour[]) {
+    contours.forEach(({ start, segments }) => {
+        target.moveTo(start.x, start.y);
+        segments.forEach(segment => {
+            if (segment.length === 1) target.lineTo(segment[0].x, segment[0].y);
+            else target.bezierCurveTo(segment[0].x, segment[0].y, segment[1].x, segment[1].y, segment[2].x, segment[2].y);
+        });
+        target.closePath();
+    });
+}
+
 /** Fills the contours with the context's current transform. */
 export function fillShape(ctx: CanvasRenderingContext2D, contours: Contour[], color: string) {
     ctx.beginPath();
-    contours.forEach(({ start, segments }) => {
-        ctx.moveTo(start.x, start.y);
-        segments.forEach(segment => {
-            if (segment.length === 1) ctx.lineTo(segment[0].x, segment[0].y);
-            else ctx.bezierCurveTo(segment[0].x, segment[0].y, segment[1].x, segment[1].y, segment[2].x, segment[2].y);
-        });
-        ctx.closePath();
-    });
+    traceShape(ctx, contours);
     ctx.fillStyle = color;
     ctx.fill('nonzero');
 }

@@ -8,6 +8,7 @@ El trazo que se ve al dibujar, el de la muestra del panel y el de los archivos e
 | :--- | :--- |
 | `src/scripts/stroke-input.ts` | Recoge las posiciones del puntero y dibuja el trazo en curso |
 | `src/scripts/stroke-engine.ts` | Limpia las posiciones, calcula el grosor y construye el contorno. Lo pinta en un canvas o lo escribe como `<path>` |
+| `src/scripts/sheet-view.ts` | Ajusta los lienzos a la resolución de la pantalla y pinta los trazos terminados |
 | `src/scripts/curve-fitting.ts` | Ajusta curvas de Bézier cúbicas a una lista de puntos (algoritmo de Schneider) |
 
 `signature_pad` solo aporta los eventos de inicio y fin y la lista de trazos. No pinta nada.
@@ -25,6 +26,12 @@ El trazo que se ve al dibujar, el de la muestra del panel y el de los archivos e
 El peso se guarda en el punto, así que mover, girar, escalar, copiar o deshacer no cambia la forma del trazo.
 
 Las distancias y velocidades de la limpieza se miden en píxeles de pantalla. El zoom no cambia cuánto se suaviza el gesto.
+
+## Resolución en pantalla
+
+Un píxel del lienzo es siempre un píxel de la pantalla, con cualquier zoom y escala de Windows. Si el navegador tuviera que estirar o encoger el lienzo, las curvas y diagonales se verían escalonadas.
+
+Para que no cueste memoria, los lienzos cubren solo la parte visible de la hoja y su margen (`CANVAS_MARGIN`). `syncSheetView` los recoloca y `paintSheet` repinta los trazos en cada cambio de zoom, posición o tamaño. Lo que se pinte en el lienzo fuera de `paintSheet` se borra en el siguiente cambio.
 
 ## Estilos
 

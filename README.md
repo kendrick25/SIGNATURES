@@ -51,7 +51,7 @@ El código estça organizado modularmente para facilitar su mantenimiento:
 │   ├── scripts/        # Lógica de la aplicación (TypeScript)
 │   │   ├── main.ts     # Inicialización, eventos globales y delegación
 │   │   ├── canvas.ts   # Lógica de dibujo, historial, portapapeles y exportación
-│   │   ├── stroke-input.ts, stroke-engine.ts, curve-fitting.ts # Captura, forma y curvas del trazo
+│   │   ├── stroke-input.ts, stroke-engine.ts, curve-fitting.ts, sheet-view.ts # Captura, forma, curvas y pintado del trazo
 │   │   ├── state.ts    # Store global (Estado de la app)
 │   │   ├── data.ts     # Configuración de UI, textos i18n y renderizado estático
 │   │   ├── ui_updates.ts # Sincronización reactiva entre Estado y UI

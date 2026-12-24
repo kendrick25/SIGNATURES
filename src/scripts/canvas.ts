@@ -1,13 +1,14 @@
 import {
     State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, setThickness, setLastColor,
-    sctx, selectionCanvas, setStrokeType, ratio, setClipboardStrokes, canvas, container, colorLayer, CANVAS_MARGIN,
-    setUniform, setSmoothing, ctx,
+    sctx, selectionCanvas, setStrokeType, setClipboardStrokes, canvas, container, colorLayer,
+    setUniform, setSmoothing,
     exportClipOutOfBounds,
     currentCanvasBorderStyle, currentCanvasBorderColor, borderOpacity
 } from '@/scripts/state';
 import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { translate } from '@/scripts/data';
 import { getExportLayout } from '@/scripts/export-layout';
+import { clearLayer, paintSheet, useSheetUnits } from '@/scripts/sheet-view';
 import { buildStrokeShape, fillShape, paintStroke, strokeToSvg, type Stroke } from '@/scripts/stroke-engine';
 
 export function updateHintVisibility(forceHide = false) {
@@ -167,12 +168,12 @@ export function safeFromData(data: any[]) {
 
     const strokes = JSON.parse(JSON.stringify(data));
     signaturePad.clear(); // This is the patched clear that also cleans sctx and physical canvas
-    strokes.forEach((stroke: Stroke) => paintStroke(ctx, stroke));
 
     // Hand the strokes to signature_pad without letting it paint them with its own brush
     const pad = signaturePad as any;
     pad._data = strokes;
     pad._isEmpty = strokes.length === 0;
+    paintSheet();
 }
 
 export function updateStrokeStyles() {
@@ -310,16 +311,13 @@ export function applyColor(colorHex: string, historyGroup?: string) {
 export function drawSelectionHighlights(customData: any = null) {
     if (!sctx || !selectionCanvas) return;
 
-    // Reset transform to clear exactly what's on the physical canvas
-    sctx.setTransform(1, 0, 0, 1, 0, 0);
-    sctx.clearRect(0, 0, selectionCanvas.width, selectionCanvas.height);
+    clearLayer(sctx);
 
     const mode = State.currentMode;
     if (State.selectedStrokeIndices.length === 0 || (mode !== 'select' && mode !== 'transform')) return;
 
     // Restore scale and offset for drawing highlights
-    const effectiveScale = ratio;
-    sctx.setTransform(effectiveScale, 0, 0, effectiveScale, CANVAS_MARGIN * effectiveScale, CANVAS_MARGIN * effectiveScale);
+    useSheetUnits(sctx);
 
     // Use customData if provided (for real-time transform preview)
     const data = customData || signaturePad.toData();
@@ -375,9 +373,10 @@ export function updateStrokePreview() {
 
     const w = previewCanvas.clientWidth;
     const h = previewCanvas.clientHeight;
-    previewCanvas.width = w * ratio;
-    previewCanvas.height = h * ratio;
-    pctx.scale(ratio, ratio);
+    const pixelRatio = window.devicePixelRatio || 1;
+    previewCanvas.width = Math.round(w * pixelRatio);
+    previewCanvas.height = Math.round(h * pixelRatio);
+    pctx.scale(pixelRatio, pixelRatio);
 
     pctx.clearRect(0, 0, w, h);
     const color = hexToRgba(State.lastBaseColor, State.currentAlpha);
