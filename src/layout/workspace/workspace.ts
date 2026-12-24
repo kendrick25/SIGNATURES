@@ -12,9 +12,7 @@ export const WorkspaceHTML = `
                     <span class="hint-subtext" data-i18n="canvasHintSub">Con ratón, dedo o tableta digital</span>
                 </div>
                 <div id="selectedBounds" class="selected-bounds">
-                    <div class="resize-handle handle-r" id="resizeHandleR" data-type="r"></div>
-                    <div class="resize-handle handle-b" id="resizeHandleB" data-type="b"></div>
-                    <div class="resize-handle handle-br" id="resizeHandleBR" data-type="br"></div>
+                    ${['t', 'r', 'b', 'l', 'tl', 'tr', 'br', 'bl'].map(side => `<div class="resize-handle handle-${side}" data-type="${side}"></div>`).join('')}
                     <div class="resize-handle handle-rotate" id="rotateHandle" data-type="rotate" title="Rotar">
                     </div>
                 </div>

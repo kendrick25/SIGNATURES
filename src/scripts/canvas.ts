@@ -8,7 +8,7 @@ import {
 import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { translate } from '@/scripts/data';
 import { getExportLayout } from '@/scripts/export-layout';
-import { clearLayer, paintSheet, useSheetUnits } from '@/scripts/sheet-view';
+import { clearLayer, paintSheet, useSheetUnits, strokeOutline } from '@/scripts/sheet-view';
 import { buildStrokeShape, fillShape, paintStroke, strokeToSvg, type Stroke } from '@/scripts/stroke-engine';
 
 export function updateHintVisibility(forceHide = false) {
@@ -190,7 +190,7 @@ export function updateUniform(checked: boolean) {
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
             const s = data[index] as any;
-            if (s && !s.image) {
+            if (s && !s.image && !s.outline) {
                 const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
                 const widths = getThicknessRange(State.currentStrokeType, base);
                 s.minWidth = widths.min;
@@ -227,7 +227,7 @@ export function applyStrokeType(type: string) {
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
             const s = data[index] as any;
-            if (s && !s.image) {
+            if (s && !s.image && !s.outline) {
                 const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
                 const widths = getThicknessRange(type, base);
                 s.minWidth = widths.min;
@@ -327,7 +327,8 @@ export function drawSelectionHighlights(customData: any = null) {
     clearLayer(sctx);
 
     const mode = State.currentMode;
-    if (State.selectedStrokeIndices.length === 0 || (mode !== 'select' && mode !== 'transform')) return;
+    // While transforming, the box with the handles is enough
+    if (State.selectedStrokeIndices.length === 0 || mode !== 'select') return;
 
     // Restore scale and offset for drawing highlights
     useSheetUnits(sctx);
@@ -344,11 +345,22 @@ export function drawSelectionHighlights(customData: any = null) {
         const stroke = data[idx];
         if (!stroke || stroke.points.length === 0) return;
 
-        sctx.beginPath();
-        if (stroke.image) {
+        if (stroke.image || stroke.outline) {
+            sctx.strokeStyle = haloColor;
+            sctx.lineWidth = 1.5 / zoomScale;
+            if (stroke.outline) {
+                strokeOutline(sctx, stroke);
+                return;
+            }
+            sctx.beginPath();
             stroke.points.forEach((p: any) => sctx.lineTo(p.x, p.y));
             sctx.closePath();
-        } else if (stroke.points.length === 1) {
+            sctx.stroke();
+            return;
+        }
+
+        sctx.beginPath();
+        if (stroke.points.length === 1) {
             // A zero-length line with round caps draws the halo of a dot
             sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
             sctx.lineTo(stroke.points[0].x, stroke.points[0].y);
@@ -371,7 +383,7 @@ export function drawSelectionHighlights(customData: any = null) {
         }
 
         // Outer Glow/Halo
-        const haloWidth = stroke.maxWidth + (12 / zoomScale);
+        const haloWidth = stroke.maxWidth + (6 / zoomScale);
         sctx.strokeStyle = haloColor;
         sctx.globalAlpha = 0.45;
         sctx.lineWidth = haloWidth;
