@@ -3,6 +3,7 @@ import { assembleFullLayout } from '@/layout/main-layout';
 import { initApp } from '@/scripts/init';
 import { initAppLogic } from '@/scripts/main';
 import { initPageRouter } from '@/scripts/router';
+import { readPreference } from '@/scripts/state';
 
 const SPLASH_MS = 800;
 
@@ -11,6 +12,8 @@ const init = () => {
     try {
         console.log("Assembling Layout...");
         assembleFullLayout();
+        const theme = readPreference('theme', ['dark', 'light'], 'dark');
+        document.body.classList.add(`${theme}-mode`);
 
         console.log("Initializing Router...");
         const pageRouter = initPageRouter();

@@ -5,7 +5,7 @@ Aplicación web moderna y profesional para crear, editar y exportar firmas digit
 ##  Características Principales
 
 ###  Motor de Dibujo Avanzado
-*   **Trazos Vectoriales**: Captura de firmas suave y precisa basada en curvas de Bezier.
+*   **Trazos Vectoriales**: Curvas de Bézier con suavizado y grosor según la velocidad o la presión, iguales en pantalla y en los archivos exportados ([detalle](ADVANCED_RENDERING.md)).
 *   **Estilos de Pincel**: Variedad de herramientas que simulan instrumentos reales:
     *    **Pluma**: Trazo clásico y elegante.
     *    **Pincel**: Sensible a la presión con acabado artístico.
@@ -36,7 +36,7 @@ Aplicación web moderna y profesional para crear, editar y exportar firmas digit
 *   **Estilos**: SCSS (Sass) con arquitectura modular.
 *   **Build Tool**: Vite (Rápido, HMR, optimización de assets).
 *   **Librerías Clave**:
-    *   `signature_pad`: Motor base para la captura de trazos.
+    *   `signature_pad`: Eventos de inicio y fin de cada trazo.
     *   `lucide`: Set de iconos ligero y moderno.
 
 ## 📂 Estructura del Proyecto
@@ -51,6 +51,7 @@ El código estça organizado modularmente para facilitar su mantenimiento:
 │   ├── scripts/        # Lógica de la aplicación (TypeScript)
 │   │   ├── main.ts     # Inicialización, eventos globales y delegación
 │   │   ├── canvas.ts   # Lógica de dibujo, historial, portapapeles y exportación
+│   │   ├── stroke-input.ts, stroke-engine.ts, curve-fitting.ts # Captura, forma y curvas del trazo
 │   │   ├── state.ts    # Store global (Estado de la app)
 │   │   ├── data.ts     # Configuración de UI, textos i18n y renderizado estático
 │   │   ├── ui_updates.ts # Sincronización reactiva entre Estado y UI

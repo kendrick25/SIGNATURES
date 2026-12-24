@@ -1,29 +1,30 @@
 import {
-    signaturePad, State, setMode as setStateMode, workspacePan,
+    signaturePad, State, setMode as setStateMode, workspacePan, currentLang,
     setPanning, setMoving,
     setSelecting, setResizing,
     setRotating,
-    setSelectedIndices, history, redoStack, currentLang,
+    setSelectedIndices, history, redoStack,
     workspace, selectionBox,
     sidePanel, lastBaseColor, setAlpha,
     container, canvas, selectionCanvas, colorLayer, setWorkspaceScale, customColors,
     favoriteColors, setFavoriteColors, setExportQuality, setExportDpi, setExportFormat, setExportAction, setExportClipOutOfBounds, setViewClipOutOfBounds, setShowGrid, setExportScale, setExportMargin, setExportPreset, CANVAS_MARGIN,
-    setCanvasBorderStyle, setCanvasBorderColor, setBorderOpacity, setBgOpacity, setRadiusUnit, setBorderOffset
+    setCanvasBorderStyle, setCanvasBorderColor, setBorderOpacity, setBgOpacity, setRadiusUnit, setBorderOffset,
+    savePreference
 } from '@/scripts/state';
 import {
     saveState, undo, redo, updateThickness, applyStrokeType,
     applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
-    updateStrokePreview, downloadPng, downloadSvg, copyPngToClipboard,
-    copySelection, pasteSelection, deleteSelection,
-    rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData, copyPngBase64, copySvgBase64,
-    downloadJpg, downloadWebp, copyJpgBase64, copyWebpBase64, triggerExport, updateExportPreview, updateModalContext,
-    updateUniform, updateSmoothing, updateColorQuality, downloadBmp, downloadTiff
+    updateStrokePreview, copySelection, pasteSelection, deleteSelection,
+    rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData,
+    updateUniform, updateSmoothing, updateColorQuality
 } from '@/scripts/canvas';
+import { runExport, triggerExport, updateExportPreview, updateModalContext } from '@/scripts/export';
+import { getSheetRadius } from '@/scripts/export-layout';
 import {
     updateWorkspaceTransform, syncSizeValues,
     recenterCanvas, resizeCanvas, autoAdjustCanvas, fitSheetToViewport
 } from '@/scripts/workspace';
-import { renderUIComponents, updateGlobalReferences, createIcons, updateLanguage, i18n } from '@/scripts/data';
+import { renderUIComponents, updateGlobalReferences, createIcons, updateLanguage, translate, UI_CONFIG } from '@/scripts/data';
 import { updateSelectedBounds, getSelectedDataBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { pageRouter } from '@/scripts/router';
 import { closeDialog, initDialogKeyboard, openDialog } from '@/scripts/dialog';
@@ -34,6 +35,23 @@ import { closeDialog, initDialogKeyboard, openDialog } from '@/scripts/dialog';
 
 let activePickerId: string | null = null;
 let currentPickerColor = { h: 0, s: 100, v: 100 };
+let isSheetPlaced = false;
+
+/** Fits and centres the sheet the first time it is visible: the app can start on the converter page. */
+function placeSheet() {
+    if (isSheetPlaced || !workspace?.clientWidth) return;
+    isSheetPlaced = true;
+    fitSheetToViewport();
+    recenterCanvas();
+}
+
+const isDrawingStroke = () => !!(signaturePad as any)?._drawingStroke;
+
+/** Number typed by the user, or `fallback` when the field is empty or not a number. */
+function toNumber(value: string | number, fallback: number): number {
+    const parsed = typeof value === 'number' ? value : parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+}
 
 export function initAppLogic() {
     updateLanguage(currentLang);
@@ -51,8 +69,8 @@ export function initAppLogic() {
 
     (window as any).currentMode = 'draw';
     setMode('draw');
-    fitSheetToViewport();
-    recenterCanvas();
+    placeSheet();
+    syncDefaultInk();
     updateTransformPanelState();
     updateSelectionInfo();
 
@@ -122,9 +140,10 @@ function setMode(mode: string) {
         signaturePad.on();
         updateHintVisibility();
         if (selectionCanvas) selectionCanvas.classList.remove('active');
-        deselectStroke(false);
+        deselectStroke();
     } else {
         signaturePad.off();
+        canvas.style.touchAction = 'none'; // off() hands touch gestures back to the browser
         updateHintVisibility();
         if (mode === 'transform' || mode === 'select') {
             canvas.style.cursor = 'default';
@@ -212,9 +231,7 @@ function getCanvasCoordinates(e: any) {
 }
 
 export function updateExportDpi(val: string | number) {
-    let dpi = parseFloat(val.toString());
-    if (isNaN(dpi)) dpi = 96; // Default fallback
-    dpi = Math.max(72, Math.min(10000, dpi));
+    const dpi = Math.max(72, Math.min(1200, toNumber(val, State.exportDpi)));
     setExportDpi(dpi);
 
     // Update modal elements
@@ -230,7 +247,7 @@ export function updateExportDpi(val: string | number) {
 }
 
 export function updateExportQuality(val: string | number) {
-    const quality = Math.max(10, Math.min(100, parseInt(val.toString())));
+    const quality = Math.max(10, Math.min(100, Math.round(toNumber(val, State.exportQuality * 100))));
     setExportQuality(quality / 100);
 
     // Update modal elements
@@ -255,6 +272,7 @@ function attachEventListeners() {
     window.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
     window.addEventListener('keydown', handleKeyDown);
 
     signaturePad.addEventListener("beginStroke", () => {
@@ -292,6 +310,7 @@ function attachEventListeners() {
         if (target.id !== 'darkModeToggle') return;
         document.body.classList.toggle('dark-mode', target.checked);
         document.body.classList.toggle('light-mode', !target.checked);
+        savePreference('theme', target.checked ? 'dark' : 'light');
         syncDefaultInk();
         drawSelectionHighlights();
     });
@@ -302,17 +321,17 @@ function attachEventListeners() {
     window.addEventListener('beforeunload', (e) => {
         if (!signaturePad.isEmpty() || history.length > 0) { e.preventDefault(); e.returnValue = ''; }
     });
-
-
-
-
-
-    document.getElementById('centerCanvasBtn')?.addEventListener('click', () => {
-        autoAdjustCanvas();
-    });
-
     window.addEventListener('resize', () => {
         updateWorkspaceLayout();
+        placeSheet();
+    });
+
+    // Also covers leaving full screen with Esc
+    document.addEventListener('fullscreenchange', () => {
+        const button = document.getElementById('fullscreenBtn');
+        if (!button) return;
+        button.innerHTML = `<i data-lucide="${document.fullscreenElement ? 'minimize' : 'maximize'}"></i>`;
+        createIcons();
     });
 }
 
@@ -375,6 +394,7 @@ function attachDynamicListeners() {
             renderUIComponents();
             updateGlobalReferences();
             createIcons();
+            updateSelectionInfo();
         }
 
         const borderTypeBtn = target.closest('#borderTypePresets .preset-btn') as HTMLElement;
@@ -403,20 +423,13 @@ function attachDynamicListeners() {
 
         const sizePresetBtn = target.closest('#canvasSizePresets .preset-btn') as HTMLElement;
         if (sizePresetBtn) {
-            document.querySelectorAll('#canvasSizePresets .preset-btn').forEach(b => b.classList.remove('active'));
-            sizePresetBtn.classList.add('active');
-
-            const size = sizePresetBtn.dataset.size;
-            const updateCanvasW = (val: number) => { if (container) container.style.width = val + 'px'; syncSizeValues(); resizeCanvas(); };
-            const updateCanvasH = (val: number) => { if (container) container.style.height = val + 'px'; syncSizeValues(); resizeCanvas(); };
-            if (size === 'normal') { updateCanvasW(836); updateCanvasH(400); }
-            else if (size === 'medium') { updateCanvasW(1200); updateCanvasH(600); }
-            else if (size === 'large') { updateCanvasW(1600); updateCanvasH(800); }
-        }
-
-        const dpiPresetBtn = target.closest('.dpi-presets .preset-btn') as HTMLElement;
-        if (dpiPresetBtn) {
-            updateExportDpi(dpiPresetBtn.dataset.dpi!);
+            const preset = UI_CONFIG.canvasPresets.find(p => p.size === sizePresetBtn.dataset.size);
+            if (preset && container) {
+                container.style.width = preset.width + 'px';
+                container.style.height = preset.height + 'px';
+                syncSizeValues();
+                resizeCanvas();
+            }
         }
 
         if (target.closest('#exportMainBtn')) triggerExport();
@@ -424,8 +437,6 @@ function attachDynamicListeners() {
         const formatBtn = target.closest('#modalFormatSelector .preset-btn') as HTMLElement;
         if (formatBtn) {
             setExportFormat(formatBtn.dataset.format!);
-            document.querySelectorAll('#modalFormatSelector .preset-btn').forEach(b => b.classList.remove('active'));
-            formatBtn.classList.add('active');
             updateModalContext();
             updateExportPreview();
         }
@@ -433,8 +444,6 @@ function attachDynamicListeners() {
         const actionBtn = target.closest('#modalActionSelector .preset-btn') as HTMLElement;
         if (actionBtn) {
             setExportAction(actionBtn.dataset.action!);
-            document.querySelectorAll('#modalActionSelector .preset-btn').forEach(b => b.classList.remove('active'));
-            actionBtn.classList.add('active');
             updateModalContext();
             updateExportPreview();
         }
@@ -444,34 +453,9 @@ function attachDynamicListeners() {
         }
 
         if (target.closest('#finalExportBtn')) {
-            const format = State.exportFormat;
-            const action = State.exportAction;
-
             closeDialog('exportModal');
-
-            if (action === 'download') {
-                if (format === 'PNG') downloadPng();
-                else if (format === 'SVG') downloadSvg();
-                else if (format === 'JPG') downloadJpg();
-                else if (format === 'WEBP') downloadWebp();
-                else if (format === 'BMP') downloadBmp();
-                else if (format === 'TIFF') downloadTiff();
-            } else if (action === 'copy') {
-                if (format === 'PNG') copyPngToClipboard();
-                else if (format === 'SVG') copySvgBase64(); // SVG copy usually base64 text or blob
-                else if (format === 'JPG') copyJpgBase64();
-                else if (format === 'WEBP') copyWebpBase64();
-                else showToast("Función 'Copiar' no disponible para " + format, 'warning');
-            } else if (action === 'base64') {
-                if (format === 'PNG') copyPngBase64();
-                else if (format === 'SVG') copySvgBase64();
-                else if (format === 'JPG') copyJpgBase64();
-                else if (format === 'WEBP') copyWebpBase64();
-                else showToast("Base64 no disponible para " + format, 'warning');
-            }
+            runExport();
         }
-
-
 
         if (target.closest('#undoBtn')) undo();
         if (target.closest('#redoBtn')) redo();
@@ -481,24 +465,18 @@ function attachDynamicListeners() {
                 saveState();
                 signaturePad.clear(); // Patched clear in workspace.ts handles physical canvas and sctx
                 updateHintVisibility();
-                deselectStroke(false);
+                deselectStroke();
                 updateHistoryButtons();
             }
         }
 
-        if (target.closest('#centerCanvasBtn')) autoAdjustCanvas();
-        if (target.closest('#resetSizeBtn')) autoAdjustCanvas();
+        if (target.closest('#centerCanvasBtn')) recenterCanvas();
+        if (target.closest('#autoAdjustBtn')) autoAdjustCanvas();
 
         const fullscreenBtn = target.closest('#fullscreenBtn');
         if (fullscreenBtn) {
-            if (!document.fullscreenElement) {
-                document.documentElement.requestFullscreen();
-                fullscreenBtn.innerHTML = '<i data-lucide="minimize"></i>';
-            } else {
-                if (document.exitFullscreen) document.exitFullscreen();
-                fullscreenBtn.innerHTML = '<i data-lucide="maximize"></i>';
-            }
-            createIcons();
+            if (document.fullscreenElement) document.exitFullscreen();
+            else document.documentElement.requestFullscreen().catch(err => console.warn('Full screen denied:', err));
         }
 
         const settingsToggle = target.closest('#settingsToggle');
@@ -546,7 +524,7 @@ function attachControlListeners() {
         setAlpha(val);
         const valEl = document.getElementById('alphaVal');
         if (valEl) valEl.innerText = Math.round(val * 100) + '%';
-        applyColor(lastBaseColor);
+        applyColor(lastBaseColor, 'alpha');
     });
 
     document.getElementById('uniformToggle')?.addEventListener('change', (e: any) => {
@@ -562,7 +540,7 @@ function attachControlListeners() {
     });
 
     const updateCanvasW = (w: any) => {
-        const val = Math.max(20, Math.min(2000, parseInt(w)));
+        const val = Math.max(20, Math.min(2000, Math.round(toNumber(w, container.offsetWidth))));
         if (container) container.style.width = val + 'px';
         const wVal = document.getElementById('canvasWidthVal') as HTMLInputElement;
         const wSlider = document.getElementById('widthSlider') as HTMLInputElement;
@@ -571,7 +549,7 @@ function attachControlListeners() {
         syncSizeValues(); resizeCanvas();
     };
     const updateCanvasH = (h: any) => {
-        const val = Math.max(20, Math.min(1000, parseInt(h)));
+        const val = Math.max(20, Math.min(1000, Math.round(toNumber(h, container.offsetHeight))));
         if (container) container.style.height = val + 'px';
         const hVal = document.getElementById('canvasHeightVal') as HTMLInputElement;
         const hSlider = document.getElementById('heightSlider') as HTMLInputElement;
@@ -595,8 +573,11 @@ function attachControlListeners() {
     setupScrubbing('heightScrubArea', () => container.offsetHeight, (v) => updateCanvasH(v), 2);
 
     const updateZoom = (z: any) => {
-        const val = Math.max(10, Math.min(500, parseInt(z)));
+        // Rounding matters: 0.57 * 100 + 1 is 57.99…, which used to stop the + button
+        const val = Math.max(10, Math.min(500, Math.round(toNumber(z, State.workspaceScale * 100))));
         const newScale = val / 100;
+        const zoomInput = document.getElementById('zoomVal') as HTMLInputElement | null;
+        if (zoomInput) zoomInput.value = val.toString();
 
         if (newScale !== State.workspaceScale && workspace) {
             // Zoom towards viewport center for consistent user experience
@@ -616,6 +597,7 @@ function attachControlListeners() {
             if (zInput) zInput.value = val.toString();
             if (zSlider) zSlider.value = val.toString();
             updateWorkspaceTransform();
+            drawSelectionHighlights();
         }
     };
     document.getElementById('zoomSlider')?.addEventListener('input', (e: any) => updateZoom(e.target.value));
@@ -681,20 +663,15 @@ function attachControlListeners() {
     document.getElementById('flipHBtn')?.addEventListener('click', () => flipSelection('h'));
     document.getElementById('flipVBtn')?.addEventListener('click', () => flipSelection('v'));
 
-    const updateScale = (factor: number) => {
-        const valEl = document.getElementById('scaleVal') as HTMLInputElement;
-        if (valEl) valEl.value = Math.round(factor * 100).toString();
-        scaleSelection(factor);
-    };
-    setupContinuousClick('incScale', () => {
-        const input = document.getElementById('scaleVal') as HTMLInputElement;
-        const current = parseInt(input.value) || 100;
-        updateScale((current + 5) / current);
-    });
-    setupContinuousClick('decScale', () => {
-        const input = document.getElementById('scaleVal') as HTMLInputElement;
-        const current = parseInt(input.value) || 100;
-        updateScale((current - 5) / current);
+    // The field is relative to the current size, so it goes back to 100 % after each change
+    const SCALE_STEP = 1.05;
+    setupContinuousClick('incScale', () => scaleSelection(SCALE_STEP));
+    setupContinuousClick('decScale', () => scaleSelection(1 / SCALE_STEP));
+    document.getElementById('scaleVal')?.addEventListener('change', (e) => {
+        const input = e.target as HTMLInputElement;
+        const percent = Math.max(10, Math.min(500, toNumber(input.value, 100)));
+        if (percent !== 100) scaleSelection(percent / 100);
+        input.value = '100';
     });
 
     const scaleScrubArea = document.getElementById('scaleScrubArea');
@@ -702,7 +679,12 @@ function attachControlListeners() {
         let startX = 0, initialValue = 100, scaleBaseData: any = null;
         const onScaleMove = (e: PointerEvent) => {
             const dx = e.clientX - startX;
-            let newValue = Math.max(10, Math.min(500, initialValue + Math.round(dx / 2)));
+            if (!scaleBaseData) {
+                if (Math.abs(dx) < 3) return;
+                saveState();
+                scaleBaseData = JSON.parse(JSON.stringify(signaturePad.toData()));
+            }
+            const newValue = Math.max(10, Math.min(500, initialValue + Math.round(dx / 2)));
             const valEl = document.getElementById('scaleVal') as HTMLInputElement;
             if (valEl) valEl.value = newValue.toString();
             scaleSelection(newValue / 100, false, scaleBaseData);
@@ -711,15 +693,12 @@ function attachControlListeners() {
             window.removeEventListener('pointermove', onScaleMove);
             window.removeEventListener('pointerup', onScaleUp);
             const valEl = document.getElementById('scaleVal') as HTMLInputElement;
-            scaleSelection(parseInt(valEl?.value || '100') / 100, true, scaleBaseData);
             scaleBaseData = null; if (valEl) valEl.value = '100';
         };
         scaleScrubArea.addEventListener('pointerdown', (e) => {
             if (State.selectedStrokeIndices.length === 0) return;
+            if ((e.target as HTMLElement).closest('input')) return; // Let the value be typed
             startX = e.clientX; initialValue = 100;
-            const valEl = document.getElementById('scaleVal') as HTMLInputElement;
-            if (valEl) valEl.value = '100';
-            saveState(); scaleBaseData = JSON.parse(JSON.stringify(signaturePad.toData()));
             window.addEventListener('pointermove', onScaleMove);
             window.addEventListener('pointerup', onScaleUp);
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -750,9 +729,7 @@ function attachControlListeners() {
         updateWorkspaceView();
     });
 
-    // --- New Export Controls ---
-    // --- New Export Controls ---
-    // --- New Export Controls ---
+    // --- Export controls ---
     const toggleDpiInput = (enable: boolean) => {
         const input = document.getElementById('modalDpiVal') as HTMLInputElement;
         const inc = document.getElementById('incModalDpi') as HTMLButtonElement;
@@ -810,50 +787,6 @@ function attachControlListeners() {
         updateExportPreview();
     };
     document.getElementById('modalScaleSlider')?.addEventListener('input', (e: any) => updateExportScale(parseFloat(e.target.value)));
-
-    // Explicit listeners for Action and Format selectors if not already covered
-    document.querySelectorAll('#modalActionSelector .preset-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const target = e.target as HTMLElement;
-            const action = target.dataset.action;
-            if (action) {
-                setExportAction(action);
-                // Update active state
-                document.querySelectorAll('#modalActionSelector .preset-btn').forEach(b => b.classList.remove('active'));
-                target.classList.add('active');
-
-                // Update Icon
-                const finalBtn = document.getElementById('finalExportBtn');
-                if (finalBtn) {
-                    const iconName = action === 'download' ? 'download' : (action === 'copy' ? 'copy' : 'file-code');
-                    // Remove existing icon (SVG or i)
-                    const oldIcon = finalBtn.querySelector('i, svg');
-                    if (oldIcon) oldIcon.remove();
-
-                    // Add new icon
-                    const i = document.createElement('i');
-                    i.setAttribute('data-lucide', iconName);
-                    finalBtn.prepend(i);
-                    createIcons(); // content is updated
-                }
-                updateModalContext();
-            }
-        });
-    });
-
-    document.querySelectorAll('#modalFormatSelector .preset-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const target = e.target as HTMLElement;
-            const format = target.dataset.format;
-            if (format) {
-                setExportFormat(format);
-                document.querySelectorAll('#modalFormatSelector .preset-btn').forEach(b => b.classList.remove('active'));
-                target.classList.add('active');
-                updateModalContext();
-                updateExportPreview();
-            }
-        });
-    });
 
     updateWorkspaceView(); // Initialize state
 
@@ -923,7 +856,6 @@ function updateCanvasBorder() {
     const style = State.currentCanvasBorderStyle;
     const color = applyAlpha(State.currentCanvasBorderColor, State.borderOpacity);
     const widthRaw = (document.getElementById('borderWidthSlider') as HTMLInputElement)?.value || '1';
-    const radiusRaw = (document.getElementById('radiusSlider') as HTMLInputElement)?.value || '0';
     const dashRaw = (document.getElementById('borderDashSlider') as HTMLInputElement)?.value || '4';
     const offsetRaw = (document.getElementById('borderOffsetSlider') as HTMLInputElement)?.value || '0';
     
@@ -937,20 +869,23 @@ function updateCanvasBorder() {
     if (dashSlider) dashSlider.disabled = (style === 'solid' || isNone);
 
     const widthSlider = document.getElementById('borderWidthSlider') as HTMLInputElement;
-    const radiusSlider = document.getElementById('radiusSlider') as HTMLInputElement;
+    const borderOffsetSlider = document.getElementById('borderOffsetSlider') as HTMLInputElement;
     const borderOpacitySlider = document.getElementById('borderOpacitySlider') as HTMLInputElement;
     const borderColorPicker = document.getElementById('canvasBorderColorPicker') as HTMLElement;
 
     if (widthSlider) widthSlider.disabled = isNone;
-    if (radiusSlider) radiusSlider.disabled = isNone;
+    if (borderOffsetSlider) borderOffsetSlider.disabled = isNone;
     if (borderOpacitySlider) borderOpacitySlider.disabled = isNone;
     if (borderColorPicker) {
         borderColorPicker.style.pointerEvents = isNone ? 'none' : 'auto';
         borderColorPicker.style.opacity = isNone ? '0.5' : '1';
     }
 
-    const radiusWithUnit = radiusRaw + State.currentRadiusUnit;
-    container.style.borderRadius = radiusWithUnit;
+    const cw = Math.round(container.offsetWidth);
+    const ch = Math.round(container.offsetHeight);
+    // In pixels, because a CSS percentage would round the corners as ellipses
+    const radiusPx = getSheetRadius(cw, ch);
+    container.style.borderRadius = radiusPx + 'px';
 
     if (isNone) {
         container.style.border = 'none';
@@ -964,16 +899,10 @@ function updateCanvasBorder() {
     container.style.backgroundImage = 'none';
     
     let dashArray = 'none';
-    if (style === 'dashed') dashArray = `${dashVal}, ${dashVal * 0.8}`;
+    if (style === 'dashed') dashArray = `${dashVal}, ${dashVal}`;
     else if (style === 'dotted') dashArray = `${Math.max(1, w/2)}, ${dashVal}`;
 
-    const cw = Math.round(container.offsetWidth);
-    const ch = Math.round(container.offsetHeight);
     if (cw === 0 || ch === 0) return;
-
-    const radiusPx = State.currentRadiusUnit === '%' 
-        ? (parseFloat(radiusRaw) / 100) * Math.min(cw, ch) 
-        : parseFloat(radiusRaw);
 
     // Technique: Draw the stroke perfectly inside the container by insetting the rect
     // Offset property: increases the inset
@@ -982,8 +911,8 @@ function updateCanvasBorder() {
         <svg xmlns='http://www.w3.org/2000/svg' width='${cw}' height='${ch}'>
             <rect x='${inset}' y='${inset}' width='${Math.max(0, cw - w - (offset * 2))}' height='${Math.max(0, ch - w - (offset * 2))}' 
                   fill='none' stroke='${color}' stroke-width='${w}' stroke-dasharray='${dashArray}' 
-                  stroke-linecap='${style === 'dotted' ? 'round' : 'square'}'
-                  rx='${Math.max(0, radiusPx - offset)}' ry='${Math.max(0, radiusPx - offset)}'/>
+                  stroke-linecap='${style === 'dotted' ? 'round' : 'butt'}'
+                  rx='${Math.max(0, radiusPx - inset)}' ry='${Math.max(0, radiusPx - inset)}'/>
         </svg>
     `.trim().replace(/\n/g, '').replace(/\s+/g, ' ');
 
@@ -1110,10 +1039,10 @@ function initAdvancedPicker() {
     });
 
     addFavBtn?.addEventListener('click', () => {
-        const color = hexInput.value.toUpperCase();
-        if (!favoriteColors.includes(color)) {
+        const color = hexInput.value.toLowerCase();
+        if (!favoriteColors.some(favorite => favorite.toLowerCase() === color)) {
             if (favoriteColors.length >= 4) {
-                showToast(i18n[currentLang as keyof typeof i18n].toastMaxFavorites, 'warning');
+                showToast(translate('toastMaxFavorites'), 'warning');
                 return;
             }
             setFavoriteColors([...favoriteColors, color]);
@@ -1165,7 +1094,7 @@ function initAdvancedPicker() {
 
     [rInput, gInput, bInput].forEach(inp => {
         inp.addEventListener('change', () => {
-            const r = parseInt(rInput.value), g = parseInt(gInput.value), b = parseInt(bInput.value);
+            const [r, g, b] = [rInput, gInput, bInput].map(i => Math.max(0, Math.min(255, Math.round(toNumber(i.value, 0)))));
             const hsb = rgbToHsb(r, g, b);
             currentPickerColor = hsb;
             hueSlider.value = hsb.h.toString();
@@ -1190,8 +1119,8 @@ function initAdvancedPicker() {
             const hsb = rgbToHsb(rgb.r, rgb.g, rgb.b);
             currentPickerColor = hsb;
             hueSlider.value = hsb.h.toString();
-            updateFromHSB();
         }
+        updateFromHSB(); // An invalid code goes back to the current colour
     });
 
     applyBtn?.addEventListener('click', () => {
@@ -1312,13 +1241,14 @@ function updateCursorPosition() {
 function openAdvancedPicker() {
     if (!activePickerId) return;
 
-    // Get current color from custom or default
-    let color = customColors[activePickerId];
-    if (!color) {
-        if (activePickerId === 'colorPicker') color = '#ffffff';
-        else if (activePickerId === 'canvasBgPicker') color = '#0f172a';
-        else color = '#ffffff';
-    }
+    // Start from the colour in use
+    const inUse: Record<string, string | undefined> = {
+        colorPicker: lastBaseColor,
+        canvasBgPicker: container?.dataset.bgColor,
+        canvasBorderColorPicker: State.currentCanvasBorderColor
+    };
+    const current = customColors[activePickerId] || inUse[activePickerId] || '';
+    const color = hexToRgb(current) ? current : '#ffffff';
 
     const rgb = hexToRgb(color);
     if (rgb) {
@@ -1389,7 +1319,8 @@ function rgbToHex(r: number, g: number, b: number) {
 }
 
 function hexToRgb(hex: string) {
-    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+    const full = hex.trim().replace(/^#?([a-f\d])([a-f\d])([a-f\d])$/i, '#$1$1$2$2$3$3');
+    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(full);
     return result ? { r: parseInt(result[1], 16), g: parseInt(result[2], 16), b: parseInt(result[3], 16) } : null;
 }
 
@@ -1407,7 +1338,8 @@ function rgbToHsb(r: number, g: number, b: number) {
         }
         h /= 6;
     }
-    return { h: Math.round(h * 360), s: Math.round(s * 100), v: Math.round(v * 100) };
+    // Not rounded, so that a typed code comes back unchanged
+    return { h: h * 360, s: s * 100, v: v * 100 };
 }
 
 function handleWheel(e: WheelEvent) {
@@ -1443,6 +1375,7 @@ function handleWheel(e: WheelEvent) {
         workspacePan.y = e.clientY - initialLayoutY - (sceneY * newScale);
 
         updateWorkspaceTransform();
+        drawSelectionHighlights();
 
         const zInput = document.getElementById('zoomVal') as HTMLInputElement;
         const zSlider = document.getElementById('zoomSlider') as HTMLInputElement;
@@ -1504,19 +1437,20 @@ function updateCursor(e: PointerEvent) {
 function handlePointerDown(e: PointerEvent) {
     if (!State.workspaceActive) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.side-panel, .app-header, .floating-window')) return;
+    if (target.closest('.side-panel, .app-header, .floating-window, .settings-dropdown')) return;
 
     if (e.button === 1) {
         modeBeforeMiddleClick = State.currentMode; setMode('pan'); setPanning(true);
         panStart = { x: e.clientX, y: e.clientY }; return;
     }
+    if (e.button !== 0) return;
 
     const { x: cx, y: cy } = getCanvasCoordinates(e);
     const handleEl = (e.target as HTMLElement).closest('.resize-handle') as HTMLElement;
 
     if (handleEl && (State.currentMode === 'select' || State.currentMode === 'transform')) {
         const bounds = getSelectedDataBounds();
-        resizeType = handleEl.dataset.type!; saveState();
+        resizeType = handleEl.dataset.type!;
         initialTransformData = JSON.parse(JSON.stringify(signaturePad.toData()));
         transformPivot = {
             x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2,
@@ -1582,20 +1516,74 @@ function handlePointerDown(e: PointerEvent) {
             } else if (e.ctrlKey) { selectStrokes(State.selectedStrokeIndices.filter(i => i !== clickedStrokeIdx)); return; }
 
             if (State.selectedStrokeIndices.includes(clickedStrokeIdx)) {
-                saveState(); setMoving(true); moveStart.x = cx; moveStart.y = cy;
-                initialTransformData = JSON.parse(JSON.stringify(signaturePad.toData()));
+                startMoving(cx, cy);
             }
         } else {
             if (State.currentMode === 'select') {
                 setSelecting(true); selectStart.x = cx; selectStart.y = cy;
                 // If it's a fixed click on background, findStrokesInArea will handle deselection on Up
-            } else if (State.currentMode === 'transform' && !clickedInsideSelection) {
+            } else if (clickedInsideSelection) {
+                startMoving(cx, cy);
+            } else {
                 deselectStroke();
             }
         }
     } else if (State.currentMode === 'pan') {
         setPanning(true); panStart = { x: e.clientX, y: e.clientY };
     }
+}
+
+function startMoving(x: number, y: number) {
+    setMoving(true); moveStart.x = x; moveStart.y = y;
+    initialTransformData = JSON.parse(JSON.stringify(signaturePad.toData()));
+}
+
+/** Drawing that results from dragging the selection to (cx, cy) with the active handle. */
+function getTransformedData(cx: number, cy: number) {
+    const data = JSON.parse(JSON.stringify(initialTransformData));
+    const selected = State.selectedStrokeIndices.map(idx => data[idx]).filter(Boolean);
+
+    if (State.isMoving) {
+        const dx = cx - moveStart.x, dy = cy - moveStart.y;
+        selected.forEach(stroke => stroke.points.forEach((p: any) => { p.x += dx; p.y += dy; }));
+    } else if (State.isResizing) {
+        const b = transformPivot;
+        // Mapping handles: r -> width, b -> height, br -> both
+        const sx = resizeType === 'b' ? 1 : Math.max(0.05, (b.width + cx - resizeStart.x) / b.width);
+        const sy = resizeType === 'r' ? 1 : Math.max(0.05, (b.height + cy - resizeStart.y) / b.height);
+        selected.forEach(stroke => {
+            stroke.points.forEach((p: any) => { p.x = b.minX + (p.x - b.minX) * sx; p.y = b.minY + (p.y - b.minY) * sy; });
+            stroke.minWidth *= (sx + sy) / 2; stroke.maxWidth *= (sx + sy) / 2;
+        });
+    } else if (State.isRotating) {
+        const angle = Math.atan2(cy - transformPivot.y, cx - transformPivot.x) - rotateStart.angle;
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        selected.forEach(stroke => stroke.points.forEach((p: any) => {
+            const rx = p.x - transformPivot.x, ry = p.y - transformPivot.y;
+            p.x = transformPivot.x + rx * cos - ry * sin; p.y = transformPivot.y + rx * sin + ry * cos;
+        }));
+    }
+    return data;
+}
+
+function hideSelectionBox() {
+    if (!selectionBox) return;
+    selectionBox.style.display = 'none';
+    selectionBox.style.width = '0';
+    selectionBox.style.height = '0';
+}
+
+function endDrag() {
+    setPanning(false); setMoving(false); setResizing(false); setRotating(false); setSelecting(false);
+}
+
+/** The system took over the gesture: drop it without changing the drawing. */
+function handlePointerCancel() {
+    hideSelectionBox();
+    if (modeBeforeMiddleClick) { setMode(modeBeforeMiddleClick); modeBeforeMiddleClick = null; }
+    endDrag();
+    updateSelectedBounds();
+    drawSelectionHighlights();
 }
 
 function handlePointerMove(e: PointerEvent) {
@@ -1613,39 +1601,9 @@ function handlePointerMove(e: PointerEvent) {
             selectionBox.style.display = 'block';
             selectionBox.style.left = x + 'px'; selectionBox.style.top = y + 'px'; selectionBox.style.width = w + 'px'; selectionBox.style.height = h + 'px';
         }
-    } else if (State.isMoving) {
-        const dx = cx - moveStart.x, dy = cy - moveStart.y;
-        if (dx !== 0 || dy !== 0) {
-            const data = JSON.parse(JSON.stringify(initialTransformData));
-            State.selectedStrokeIndices.forEach(idx => { if (data[idx]) data[idx].points.forEach((p: any) => { p.x += dx; p.y += dy; }); });
-            // Only update visualization for performance
-            updateSelectedBounds(data);
-            drawSelectionHighlights(data);
-        }
-    } else if (State.isResizing) {
-        const dx = cx - resizeStart.x, dy = cy - resizeStart.y, data = JSON.parse(JSON.stringify(initialTransformData)), b = transformPivot;
-        let sx = 1, sy = 1;
-        // Mapping handles: r -> width, b -> height, br -> both
-        if (resizeType === 'r' || resizeType === 'br') sx = (b.width + dx) / b.width;
-        if (resizeType === 'b' || resizeType === 'br') sy = (b.height + dy) / b.height;
-        sx = Math.max(0.05, sx); sy = Math.max(0.05, sy);
-        State.selectedStrokeIndices.forEach(idx => {
-            if (data[idx]) {
-                data[idx].points.forEach((p: any) => { p.x = b.minX + (p.x - b.minX) * sx; p.y = b.minY + (p.y - b.minY) * sy; });
-                data[idx].minWidth *= (sx + sy) / 2; data[idx].maxWidth *= (sx + sy) / 2;
-            }
-        });
-        updateSelectedBounds(data);
-        drawSelectionHighlights(data);
-    } else if (State.isRotating) {
-        const currentAngle = Math.atan2(cy - transformPivot.y, cx - transformPivot.x), diff = currentAngle - rotateStart.angle;
-        const data = JSON.parse(JSON.stringify(initialTransformData)), cos = Math.cos(diff), sin = Math.sin(diff);
-        State.selectedStrokeIndices.forEach(idx => {
-            if (data[idx]) data[idx].points.forEach((p: any) => {
-                const rx = p.x - transformPivot.x, ry = p.y - transformPivot.y;
-                p.x = transformPivot.x + rx * cos - ry * sin; p.y = transformPivot.y + rx * sin + ry * cos;
-            });
-        });
+    } else if (State.isMoving || State.isResizing || State.isRotating) {
+        // Only the outline follows the pointer; the strokes are rendered on release
+        const data = getTransformedData(cx, cy);
         updateSelectedBounds(data);
         drawSelectionHighlights(data);
     }
@@ -1656,11 +1614,7 @@ function handlePointerUp(e: PointerEvent) {
     if (State.isPanning && modeBeforeMiddleClick) { setMode(modeBeforeMiddleClick); modeBeforeMiddleClick = null; }
     if (State.isSelecting) {
         setSelecting(false);
-        if (selectionBox) {
-            selectionBox.style.display = 'none';
-            selectionBox.style.width = '0';
-            selectionBox.style.height = '0';
-        }
+        hideSelectionBox();
         const { x: cx, y: cy } = getCanvasCoordinates(e);
         findStrokesInArea(selectStart.x, selectStart.y, cx, cy, e.shiftKey, e.ctrlKey);
         selectStart = { x: 0, y: 0 };
@@ -1668,38 +1622,17 @@ function handlePointerUp(e: PointerEvent) {
 
     if (State.isMoving || State.isResizing || State.isRotating) {
         const { x: cx, y: cy } = getCanvasCoordinates(e);
-        const data = JSON.parse(JSON.stringify(initialTransformData));
-        if (State.isMoving) {
-            const dx = cx - moveStart.x, dy = cy - moveStart.y;
-            State.selectedStrokeIndices.forEach(idx => { if (data[idx]) data[idx].points.forEach((p: any) => { p.x += dx; p.y += dy; }); });
-        } else if (State.isResizing) {
-            const dx = cx - resizeStart.x, dy = cy - resizeStart.y, b = transformPivot;
-            let sx = 1, sy = 1;
-            if (resizeType === 'r' || resizeType === 'br') sx = (b.width + dx) / b.width;
-            if (resizeType === 'b' || resizeType === 'br') sy = (b.height + dy) / b.height;
-            sx = Math.max(0.05, sx); sy = Math.max(0.05, sy);
-            State.selectedStrokeIndices.forEach(idx => {
-                if (data[idx]) {
-                    data[idx].points.forEach((p: any) => { p.x = b.minX + (p.x - b.minX) * sx; p.y = b.minY + (p.y - b.minY) * sy; });
-                    data[idx].minWidth *= (sx + sy) / 2; data[idx].maxWidth *= (sx + sy) / 2;
-                }
-            });
-        } else if (State.isRotating) {
-            const currentAngle = Math.atan2(cy - transformPivot.y, cx - transformPivot.x), diff = currentAngle - rotateStart.angle;
-            const cos = Math.cos(diff), sin = Math.sin(diff);
-            State.selectedStrokeIndices.forEach(idx => {
-                if (data[idx]) data[idx].points.forEach((p: any) => {
-                    const rx = p.x - transformPivot.x, ry = p.y - transformPivot.y;
-                    p.x = transformPivot.x + rx * cos - ry * sin; p.y = transformPivot.y + rx * sin + ry * cos;
-                });
-            });
+        const data = getTransformedData(cx, cy);
+        // A plain click must not add a step to the history
+        if (JSON.stringify(data) !== JSON.stringify(initialTransformData)) {
+            saveState();
+            safeFromData(data);
         }
-        safeFromData(data);
         updateSelectedBounds();
         drawSelectionHighlights();
         syncControlsWithSelection();
     }
-    setPanning(false); setMoving(false); setResizing(false); setRotating(false);
+    endDrag();
 }
 
 
@@ -1756,21 +1689,47 @@ function initSidebarResizing() {
     }
 }
 
+const NON_TEXT_INPUTS = ['range', 'checkbox', 'color', 'button', 'file'];
+
+/** True while the focus is on a field where the keys must write or choose. */
+function isTyping(): boolean {
+    const el = document.activeElement;
+    if (el instanceof HTMLInputElement) return !NON_TEXT_INPUTS.includes(el.type);
+    return el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+}
+
+const MODE_KEYS: Record<string, string> = { p: 'draw', v: 'select', t: 'transform', h: 'pan' };
+
 function handleKeyDown(e: KeyboardEvent) {
-    if (['input', 'textarea'].includes(document.activeElement?.tagName.toLowerCase() || '')) return;
     const key = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
-    if (ctrl && key === 'y') { e.preventDefault(); redo(); }
-    if (ctrl && key === 'a') {
-        e.preventDefault(); const data = signaturePad.toData();
-        if (data.length > 0) { selectStrokes(data.map((_, i) => i)); }
-    }
-    if (ctrl && key === 'c') { e.preventDefault(); copySelection(); }
-    if (ctrl && key === 'v') { e.preventDefault(); pasteSelection(); }
-    if ((key === 'delete' || key === 'backspace') && State.selectedStrokeIndices.length > 0) { e.preventDefault(); deleteSelection(); }
-    if (key === 'p') setMode('draw'); if (key === 'v') setMode('select'); if (key === 't') setMode('transform'); if (key === 'h') setMode('pan');
-    if (key === 'm' && !ctrl) toggleSidePanel();
     if (key === 'escape') closeSettingsMenu();
+    // The converter page and the open windows keep the usual keys of the browser
+    if (!State.workspaceActive || isTyping() || e.altKey) return;
+    // Changing the drawing halfway through a stroke would leave signature_pad stuck
+    if (isDrawingStroke()) { if (ctrl) e.preventDefault(); return; }
+
+    const hasSelection = State.selectedStrokeIndices.length > 0;
+    if (ctrl) {
+        if (key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+        else if (key === 'y') { e.preventDefault(); redo(); }
+        else if (key === 'a') {
+            e.preventDefault();
+            const data = signaturePad.toData();
+            if (data.length === 0) return;
+            if (State.currentMode !== 'transform') setMode('select');
+            selectStrokes(data.map((_, i) => i));
+        }
+        else if (key === 'c' && hasSelection) { e.preventDefault(); copySelection(); }
+        else if (key === 'v' && State.clipboardStrokes.length > 0) {
+            e.preventDefault();
+            if (State.currentMode !== 'transform') setMode('select');
+            pasteSelection();
+        }
+        return;
+    }
+    if ((key === 'delete' || key === 'backspace') && hasSelection) { e.preventDefault(); deleteSelection(); }
+    if (MODE_KEYS[key]) setMode(MODE_KEYS[key]);
+    if (key === 'm') toggleSidePanel();
 }
 
 function findStrokesInArea(x1: number, y1: number, x2: number, y2: number, shift: boolean, ctrl: boolean) {
@@ -1837,9 +1796,10 @@ function findStrokesInArea(x1: number, y1: number, x2: number, y2: number, shift
     else { if (found.length > 0) selectStrokes(found); else if (isClick) deselectStroke(); }
 }
 
-function selectStrokes(indices: number[], save = true) {
+// Selecting is not an edit: it neither adds a step to the history nor discards what can be redone
+function selectStrokes(indices: number[]) {
     if (indices.length === State.selectedStrokeIndices.length && indices.every((v, i) => v === State.selectedStrokeIndices[i])) return;
-    if (save) saveState(); setSelectedIndices(indices);
+    setSelectedIndices(indices);
 
     updateTransformPanelState();
     updateSelectionInfo();
@@ -1848,9 +1808,9 @@ function selectStrokes(indices: number[], save = true) {
     updateStrokeStyles();
 }
 
-function deselectStroke(save = true) {
+function deselectStroke() {
     if (State.selectedStrokeIndices.length === 0) return;
-    if (save) saveState(); setSelectedIndices([]);
+    setSelectedIndices([]);
 
     updateTransformPanelState();
     updateSelectionInfo();

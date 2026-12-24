@@ -1,5 +1,7 @@
-import { State, signaturePad, setThickness, setLastColor, setAlpha, setStrokeType } from '@/scripts/state';
-import { i18n } from '@/scripts/data';
+import {
+    State, signaturePad, setThickness, setLastColor, setAlpha, setStrokeType, setUniform, customColors, favoriteColors
+} from '@/scripts/state';
+import { i18n, renderColorPicker, createIcons } from '@/scripts/data';
 
 export function updateSelectedBounds(customData: any = null) {
     const el = document.getElementById('selectedBounds');
@@ -73,6 +75,12 @@ export function syncControlsWithSelection() {
     setLastColor(base);
     setAlpha(alpha);
     setThickness(currentThicknessVal);
+    signaturePad.penColor = strokeColor; // The next stroke uses the colour shown in the panel
+
+    const isUniform = first.minWidth === first.maxWidth;
+    setUniform(isUniform);
+    const uniformToggle = document.getElementById('uniformToggle') as HTMLInputElement | null;
+    if (uniformToggle) uniformToggle.checked = isUniform;
 
     // Update UI
     const alphaSlider = document.getElementById('alphaSlider') as HTMLInputElement;
@@ -80,10 +88,10 @@ export function syncControlsWithSelection() {
     if (alphaSlider) alphaSlider.value = alpha.toString();
     if (alphaVal) alphaVal.innerText = Math.round(alpha * 100) + '%';
 
-    const colorDots = document.querySelectorAll('.color-dot');
-    colorDots.forEach(dot => {
-        dot.classList.toggle('active', dot.getAttribute('data-color')?.toLowerCase() === base.toLowerCase());
-    });
+    const isFavorite = favoriteColors.some(color => color.toLowerCase() === base.toLowerCase());
+    customColors.colorPicker = isFavorite ? '' : base;
+    renderColorPicker('colorPicker');
+    createIcons();
 
     const s = first as any;
     let detectedType = s.strokeType || 'natural';
