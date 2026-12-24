@@ -1,13 +1,14 @@
 import {
     State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, setThickness, setLastColor,
-    sctx, selectionCanvas, setStrokeType, ratio, setClipboardStrokes, canvas, container, colorLayer, CANVAS_MARGIN,
-    setUniform, setSmoothing, ctx,
+    sctx, selectionCanvas, setStrokeType, setClipboardStrokes, canvas, container, colorLayer,
+    setUniform, setSmoothing, setSteadiness,
     exportClipOutOfBounds,
     currentCanvasBorderStyle, currentCanvasBorderColor, borderOpacity
 } from '@/scripts/state';
 import { updateSelectedBounds, syncControlsWithSelection, updateTransformPanelState, updateSelectionInfo } from '@/scripts/ui_updates';
 import { translate } from '@/scripts/data';
 import { getExportLayout } from '@/scripts/export-layout';
+import { clearLayer, paintSheet, useSheetUnits } from '@/scripts/sheet-view';
 import { buildStrokeShape, fillShape, paintStroke, strokeToSvg, type Stroke } from '@/scripts/stroke-engine';
 
 export function updateHintVisibility(forceHide = false) {
@@ -167,12 +168,12 @@ export function safeFromData(data: any[]) {
 
     const strokes = JSON.parse(JSON.stringify(data));
     signaturePad.clear(); // This is the patched clear that also cleans sctx and physical canvas
-    strokes.forEach((stroke: Stroke) => paintStroke(ctx, stroke));
 
     // Hand the strokes to signature_pad without letting it paint them with its own brush
     const pad = signaturePad as any;
     pad._data = strokes;
     pad._isEmpty = strokes.length === 0;
+    paintSheet();
 }
 
 export function updateStrokeStyles() {
@@ -189,7 +190,7 @@ export function updateUniform(checked: boolean) {
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
             const s = data[index] as any;
-            if (s) {
+            if (s && !s.image) {
                 const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
                 const widths = getThicknessRange(State.currentStrokeType, base);
                 s.minWidth = widths.min;
@@ -213,6 +214,12 @@ export function updateSmoothing(val: number) {
     updateStrokeStyles();
 }
 
+export function updateSteadiness(val: number) {
+    setSteadiness(val);
+    const steadinessValEl = document.getElementById('steadinessVal');
+    if (steadinessValEl) steadinessValEl.textContent = `${Math.round(val * 100)}%`;
+}
+
 export function applyStrokeType(type: string) {
     setStrokeType(type);
     if (State.selectedStrokeIndices.length > 0) {
@@ -220,7 +227,7 @@ export function applyStrokeType(type: string) {
         const data = signaturePad.toData();
         State.selectedStrokeIndices.forEach(index => {
             const s = data[index] as any;
-            if (s) {
+            if (s && !s.image) {
                 const base = (s.maxWidth + s.minWidth) / 2 || State.currentThickness;
                 const widths = getThicknessRange(type, base);
                 s.minWidth = widths.min;
@@ -253,6 +260,13 @@ export function hexToRgba(hex: string, alpha: number) {
         return hex;
     }
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/** Perceived brightness, from 0 to 1, of a `#rrggbb` or `rgb()` colour. */
+export function getLuminance(color: string): number {
+    const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color);
+    const [r, g, b] = hex ? hex.slice(1).map(v => parseInt(v, 16)) : (color.match(/[\d.]+/g) ?? [0, 0, 0]).map(Number);
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }
 
 function applyAlpha(color: string, alpha: number) {
@@ -310,16 +324,13 @@ export function applyColor(colorHex: string, historyGroup?: string) {
 export function drawSelectionHighlights(customData: any = null) {
     if (!sctx || !selectionCanvas) return;
 
-    // Reset transform to clear exactly what's on the physical canvas
-    sctx.setTransform(1, 0, 0, 1, 0, 0);
-    sctx.clearRect(0, 0, selectionCanvas.width, selectionCanvas.height);
+    clearLayer(sctx);
 
     const mode = State.currentMode;
     if (State.selectedStrokeIndices.length === 0 || (mode !== 'select' && mode !== 'transform')) return;
 
     // Restore scale and offset for drawing highlights
-    const effectiveScale = ratio;
-    sctx.setTransform(effectiveScale, 0, 0, effectiveScale, CANVAS_MARGIN * effectiveScale, CANVAS_MARGIN * effectiveScale);
+    useSheetUnits(sctx);
 
     // Use customData if provided (for real-time transform preview)
     const data = customData || signaturePad.toData();
@@ -334,7 +345,10 @@ export function drawSelectionHighlights(customData: any = null) {
         if (!stroke || stroke.points.length === 0) return;
 
         sctx.beginPath();
-        if (stroke.points.length === 1) {
+        if (stroke.image) {
+            stroke.points.forEach((p: any) => sctx.lineTo(p.x, p.y));
+            sctx.closePath();
+        } else if (stroke.points.length === 1) {
             // A zero-length line with round caps draws the halo of a dot
             sctx.moveTo(stroke.points[0].x, stroke.points[0].y);
             sctx.lineTo(stroke.points[0].x, stroke.points[0].y);
@@ -375,9 +389,10 @@ export function updateStrokePreview() {
 
     const w = previewCanvas.clientWidth;
     const h = previewCanvas.clientHeight;
-    previewCanvas.width = w * ratio;
-    previewCanvas.height = h * ratio;
-    pctx.scale(ratio, ratio);
+    const pixelRatio = window.devicePixelRatio || 1;
+    previewCanvas.width = Math.round(w * pixelRatio);
+    previewCanvas.height = Math.round(h * pixelRatio);
+    pctx.scale(pixelRatio, pixelRatio);
 
     pctx.clearRect(0, 0, w, h);
     const color = hexToRgba(State.lastBaseColor, State.currentAlpha);
@@ -566,10 +581,23 @@ export function copySelection() {
     showToast(translate('toastStrokesCopied'), 'info');
 }
 
-export function pasteSelection() {
-    if (State.clipboardStrokes.length === 0) return;
+/** Adds strokes on top of the drawing, as one step of the history, and selects them. */
+export function insertStrokes(strokes: any[]) {
     saveState();
     const data = signaturePad.toData();
+    safeFromData([...data, ...strokes]);
+    setSelectedIndices(strokes.map((_, i) => data.length + i));
+
+    updateSelectedBounds();
+    drawSelectionHighlights();
+    syncControlsWithSelection();
+    updateTransformPanelState();
+    updateSelectionInfo();
+    updateHintVisibility();
+}
+
+export function pasteSelection() {
+    if (State.clipboardStrokes.length === 0) return;
     const offset = 20;
     const newStrokes = State.clipboardStrokes.map((s: any) => {
         const clone = JSON.parse(JSON.stringify(s));
@@ -579,21 +607,7 @@ export function pasteSelection() {
 
     // The next paste lands beside this one instead of on top of it
     setClipboardStrokes(newStrokes);
-
-    // Append new strokes
-    const nextData = [...data, ...newStrokes];
-    safeFromData(nextData);
-
-    // Select the new strokes
-    const newIndices = newStrokes.map((_: any, i: number) => data.length + i);
-    setSelectedIndices(newIndices);
-
-    updateSelectedBounds();
-    drawSelectionHighlights();
-    syncControlsWithSelection();
-    updateTransformPanelState();
-    updateSelectionInfo();
-    updateHintVisibility();
+    insertStrokes(newStrokes);
 
     showToast(translate('toastStrokesPasted'), 'info');
 }
