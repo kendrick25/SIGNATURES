@@ -16,7 +16,7 @@ import {
     applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
     updateStrokePreview, copySelection, pasteSelection, deleteSelection,
     rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData,
-    updateUniform, updateSmoothing, updateColorQuality
+    updateUniform, updateSmoothing
 } from '@/scripts/canvas';
 import { runExport, triggerExport, updateExportPreview, updateModalContext } from '@/scripts/export';
 import { getSheetRadius } from '@/scripts/export-layout';
@@ -533,10 +533,6 @@ function attachControlListeners() {
 
     document.getElementById('smoothingSlider')?.addEventListener('input', (e: any) => {
         updateSmoothing(parseFloat(e.target.value));
-    });
-
-    document.getElementById('colorQualitySlider')?.addEventListener('input', (e: any) => {
-        updateColorQuality(parseFloat(e.target.value));
     });
 
     const updateCanvasW = (w: any) => {
