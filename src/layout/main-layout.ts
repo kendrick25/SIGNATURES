@@ -4,6 +4,7 @@ import { ControlsHTML } from './controls/controls';
 import { PanelHTML } from './panel/panel';
 import { WorkspaceHTML } from './workspace/workspace';
 import { ExportModalHTML } from './modal/export-modal';
+import { ImportModalHTML } from './modal/import-modal';
 import { OverlaysHTML } from './shared/overlays';
 import { ConverterHTML } from './converter/converter';
 
@@ -29,6 +30,7 @@ export function assembleFullLayout() {
 
         ${OverlaysHTML}
         ${ExportModalHTML}
+        ${ImportModalHTML}
     `;
 
     document.body.insertAdjacentHTML('afterbegin', appHTML);

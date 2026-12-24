@@ -68,6 +68,8 @@ export function initApp() {
     }
     syncSizeValues();
     resizeCanvas();
+    // The visible area also changes while the side panel opens
+    new ResizeObserver(resizeCanvas).observe(workspace);
 
     console.log("initApp: Done.");
 }

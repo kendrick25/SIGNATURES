@@ -6,6 +6,7 @@ import {
     MAX_CANVAS_SIDE, RasterFormat, blobToDataUrl, downloadBlob, encodeCanvas, flattenCanvas, getCanvasFitFactor,
     getExtensionFor, isOpaqueFormat
 } from '@/scripts/image-encoders';
+import { decodeHeic, detectFileKind, type DetectedFileKind } from '@/scripts/file-kind';
 import JSZip from 'jszip';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -44,12 +45,6 @@ const PDF_PAGE_SIZES: Record<string, [number, number]> = {
 };
 
 type SourceType = 'image' | 'heic' | 'video' | 'pdf' | 'base64' | 'url';
-type DetectedFileKind = 'image' | 'heic' | 'video' | 'pdf' | 'txt' | 'unknown';
-
-interface DetectedFileInfo {
-    kind: DetectedFileKind;
-    normalizedMime?: string;
-}
 
 interface SelectedImage {
     file: File;
@@ -228,145 +223,6 @@ export class ImageConverter {
         }
     }
 
-    private async detectFileKind(file: File): Promise<DetectedFileInfo> {
-        const lowerName = file.name.toLowerCase();
-        const mime = (file.type || '').toLowerCase();
-
-        if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
-            return { kind: 'pdf' };
-        }
-
-        if (lowerName.endsWith('.txt')) {
-            return { kind: 'txt' };
-        }
-
-        // Inspect magic bytes first so extensionless files and mislabeled extensions (e.g. JPEG saved as .heic) work reliably
-        try {
-            const headBytes = new Uint8Array(await file.slice(0, 64).arrayBuffer());
-            if (headBytes.length >= 4) {
-                // PDF: %PDF-
-                if (headBytes[0] === 0x25 && headBytes[1] === 0x50 && headBytes[2] === 0x44 && headBytes[3] === 0x46) {
-                    return { kind: 'pdf' };
-                }
-                // JPEG: FF D8 FF
-                if (headBytes[0] === 0xFF && headBytes[1] === 0xD8 && headBytes[2] === 0xFF) {
-                    return { kind: 'image', normalizedMime: 'image/jpeg' };
-                }
-                // PNG: 89 50 4E 47 0D 0A 1A 0A
-                if (
-                    headBytes.length >= 8 &&
-                    headBytes[0] === 0x89 && headBytes[1] === 0x50 && headBytes[2] === 0x4E && headBytes[3] === 0x47 &&
-                    headBytes[4] === 0x0D && headBytes[5] === 0x0A && headBytes[6] === 0x1A && headBytes[7] === 0x0A
-                ) {
-                    return { kind: 'image', normalizedMime: 'image/png' };
-                }
-                // GIF: GIF87a / GIF89a
-                const asciiHead = String.fromCharCode(...headBytes.slice(0, 12));
-                if (asciiHead.startsWith('GIF87a') || asciiHead.startsWith('GIF89a')) {
-                    return { kind: 'image', normalizedMime: 'image/gif' };
-                }
-                // WEBP: RIFF....WEBP
-                if (asciiHead.startsWith('RIFF') && asciiHead.slice(8, 12) === 'WEBP') {
-                    return { kind: 'image', normalizedMime: 'image/webp' };
-                }
-                // BMP: BM + valid DIB header size at byte offset 14
-                if (
-                    headBytes.length >= 18 &&
-                    headBytes[0] === 0x42 && headBytes[1] === 0x4D
-                ) {
-                    const view = new DataView(headBytes.buffer, headBytes.byteOffset, headBytes.byteLength);
-                    const dibSize = view.getUint32(14, true);
-                    if ([12, 40, 52, 56, 64, 108, 124].includes(dibSize)) {
-                        return { kind: 'image', normalizedMime: 'image/bmp' };
-                    }
-                }
-                // TIFF: II*\0 or MM\0*
-                if (
-                    (headBytes[0] === 0x49 && headBytes[1] === 0x49 && headBytes[2] === 0x2A && headBytes[3] === 0x00) ||
-                    (headBytes[0] === 0x4D && headBytes[1] === 0x4D && headBytes[2] === 0x00 && headBytes[3] === 0x2A)
-                ) {
-                    return { kind: 'image', normalizedMime: 'image/tiff' };
-                }
-                // ICO: 00 00 01 00
-                if (headBytes[0] === 0x00 && headBytes[1] === 0x00 && headBytes[2] === 0x01 && headBytes[3] === 0x00) {
-                    return { kind: 'image', normalizedMime: 'image/x-icon' };
-                }
-                // ISO BMFF container (HEIC/HEIF/AVIF/MP4/MOV)
-                if (headBytes.length >= 12 && asciiHead.slice(4, 8) === 'ftyp') {
-                    const brand = asciiHead.slice(8, 12).replace(/\0/g, ' ').trim().toLowerCase();
-                    const compat = String.fromCharCode(...headBytes.slice(16)).toLowerCase();
-                    if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs'].includes(brand)) {
-                        return { kind: 'heic', normalizedMime: 'image/heic' };
-                    }
-                    if (brand === 'mif1' || brand === 'msf1') {
-                        if (compat.includes('avif') || compat.includes('avis')) {
-                            return { kind: 'image', normalizedMime: 'image/avif' };
-                        }
-                        return { kind: 'heic', normalizedMime: 'image/heif' };
-                    }
-                    if (['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'm4v', 'msnv', 'dash', 'qt'].includes(brand)) {
-                        return { kind: 'video', normalizedMime: 'video/mp4' };
-                    }
-                }
-                // WebM / Matroska: 1A 45 DF A3
-                if (headBytes[0] === 0x1A && headBytes[1] === 0x45 && headBytes[2] === 0xDF && headBytes[3] === 0xA3) {
-                    return { kind: 'video', normalizedMime: 'video/webm' };
-                }
-                // SVG text header
-                const textHead = new TextDecoder('utf-8').decode(headBytes).replace(/^\uFEFF/, '').trimStart();
-                if (textHead.startsWith('<svg') || (textHead.startsWith('<?xml') && textHead.includes('<svg'))) {
-                    return { kind: 'image', normalizedMime: 'image/svg+xml' };
-                }
-            }
-        } catch (err) {
-            console.warn('Could not inspect file signature:', file.name, err);
-        }
-
-        // Fallback to extension and MIME type
-        if (
-            lowerName.endsWith('.heic') ||
-            lowerName.endsWith('.heif') ||
-            lowerName.endsWith('.heics') ||
-            lowerName.endsWith('.heifs') ||
-            mime === 'image/heic' ||
-            mime === 'image/heif' ||
-            mime === 'image/heic-sequence' ||
-            mime === 'image/heif-sequence'
-        ) {
-            return { kind: 'heic', normalizedMime: 'image/heic' };
-        }
-
-        if (
-            lowerName.endsWith('.mp4') ||
-            lowerName.endsWith('.m4v') ||
-            lowerName.endsWith('.webm') ||
-            lowerName.endsWith('.mov') ||
-            lowerName.endsWith('.ogv') ||
-            mime.startsWith('video/')
-        ) {
-            return { kind: 'video', normalizedMime: mime.startsWith('video/') ? mime : 'video/mp4' };
-        }
-
-        if (
-            mime.startsWith('image/') ||
-            lowerName.endsWith('.png') ||
-            lowerName.endsWith('.jpg') ||
-            lowerName.endsWith('.jpeg') ||
-            lowerName.endsWith('.webp') ||
-            lowerName.endsWith('.gif') ||
-            lowerName.endsWith('.bmp') ||
-            lowerName.endsWith('.tif') ||
-            lowerName.endsWith('.tiff') ||
-            lowerName.endsWith('.svg') ||
-            lowerName.endsWith('.ico') ||
-            lowerName.endsWith('.avif')
-        ) {
-            return { kind: 'image', normalizedMime: mime.startsWith('image/') ? mime : undefined };
-        }
-
-        return { kind: 'unknown' };
-    }
-
     private getExtension(filename: string): string {
         const lastDot = filename.lastIndexOf('.');
         return lastDot > 0 ? filename.slice(lastDot + 1).toLowerCase() : '';
@@ -394,7 +250,7 @@ export class ImageConverter {
         const unsupportedFiles: string[] = [];
 
         for (const file of files) {
-            const detected = await this.detectFileKind(file);
+            const detected = await detectFileKind(file);
             switch (detected.kind) {
                 case 'image': {
                     // Normalize missing or mismatched MIME types (e.g., JPEG with .heic extension)
@@ -497,7 +353,7 @@ export class ImageConverter {
     /** Loads an image or a PDF given as text. Rejects when the text holds neither. */
     private async addFromText(text: string, name: string) {
         const file = await this.textToFile(text, name);
-        const { kind, normalizedMime } = await this.detectFileKind(file);
+        const { kind, normalizedMime } = await detectFileKind(file);
         const typed = new File([file], name, { type: normalizedMime ?? file.type });
         const loaders: Partial<Record<DetectedFileKind, (files: File[]) => Promise<{ loaded: number }>>> = {
             image: files => this.handleImageFiles(files, 'base64', 'BASE64'),
@@ -584,7 +440,7 @@ export class ImageConverter {
                 const name = this.safeDecode(pathname.split('/').pop() || '') || `url-${Date.now()}`;
 
                 const file = new File([blob], name, { type: blob.type });
-                const { kind, normalizedMime } = await this.detectFileKind(file);
+                const { kind, normalizedMime } = await detectFileKind(file);
                 const typed = new File([blob], name, { type: normalizedMime ?? blob.type });
                 const result = kind === 'image' ? await this.handleImageFiles([typed], 'url', 'URL')
                     : kind === 'pdf' ? await this.handlePdfFiles([typed])
@@ -657,20 +513,11 @@ export class ImageConverter {
 
         this.setUploadStatus(`Preparando decodificador HEIC para ${files.length} archivo(s)...`, 'info');
 
-        let heicTo: typeof import('heic-to')['heicTo'];
-        try {
-            const mod = await import('heic-to');
-            heicTo = mod.heicTo;
-        } catch (err) {
-            console.error('Error al cargar el decodificador HEIC:', err);
-            return { loaded: 0, failed: files.map(f => f.name) };
-        }
-
         for (let i = 0; i < files.length; i++) {
             const file = files[i];
             this.setUploadStatus(`Convirtiendo HEIC (${i + 1}/${files.length}): ${file.name}...`, 'info');
             try {
-                const pngBlob = await heicTo({ blob: file, type: 'image/png' });
+                const pngBlob = await decodeHeic(file);
                 const preview = await blobToDataUrl(pngBlob);
                 const dimensions = await new Promise<{ width: number; height: number }>((resolve, reject) => {
                     const img = new Image();

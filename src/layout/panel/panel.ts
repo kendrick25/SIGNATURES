@@ -15,6 +15,7 @@ const strokeGroup = `
                 slider: { id: 'thicknessSlider', min: 0.1, max: 20, step: 0.1 }
             })}
             ${rangeField({ id: 'alphaSlider', valueId: 'alphaVal', label: 'Opacidad', i18nKey: 'opacity', min: 0, max: 1, step: 0.05, value: 1, display: '100%' })}
+            ${rangeField({ id: 'steadinessSlider', valueId: 'steadinessVal', label: 'Corrección de temblores', i18nKey: 'steadiness', min: 0, max: 1, step: 0.05, value: 0.6, display: '60%' })}
             ${rangeField({ id: 'smoothingSlider', valueId: 'smoothingVal', label: 'Suavizado de curvas', i18nKey: 'smoothing', min: 0, max: 1, step: 0.05, value: 0.6, display: '60%' })}
             ${toggleField({ id: 'uniformToggle', label: 'Trazo uniforme', i18nKey: 'uniform' })}
         </div>

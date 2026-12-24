@@ -1,5 +1,5 @@
 import { State, signaturePad, colorLayer, setExportClipOutOfBounds } from '@/scripts/state';
-import { getExportCanvas, getExportSvg, showToast } from '@/scripts/canvas';
+import { getExportCanvas, getExportSvg, getLuminance, showToast } from '@/scripts/canvas';
 import { getExportLayout } from '@/scripts/export-layout';
 import { updateExportDpi, updateExportQuality } from '@/scripts/main';
 import { createIcons, translate } from '@/scripts/data';
@@ -15,12 +15,6 @@ function requireSignature(): boolean {
     if (signaturePad && signaturePad.toData().length > 0) return true;
     showToast(translate('toastSignFirst'), 'error');
     return false;
-}
-
-function getLuminance(color: string): number {
-    const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color);
-    const [r, g, b] = hex ? hex.slice(1).map(v => parseInt(v, 16)) : (color.match(/[\d.]+/g) ?? [0, 0, 0]).map(Number);
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }
 
 /** Backdrop for formats without transparency. White, unless the ink would vanish on it. */

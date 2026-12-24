@@ -8,6 +8,7 @@ El trazo que se ve al dibujar, el de la muestra del panel y el de los archivos e
 | :--- | :--- |
 | `src/scripts/stroke-input.ts` | Recoge las posiciones del puntero y dibuja el trazo en curso |
 | `src/scripts/stroke-engine.ts` | Limpia las posiciones, calcula el grosor y construye el contorno. Lo pinta en un canvas o lo escribe como `<path>` |
+| `src/scripts/sheet-view.ts` | Ajusta los lienzos a la resolución de la pantalla y pinta los trazos terminados |
 | `src/scripts/curve-fitting.ts` | Ajusta curvas de Bézier cúbicas a una lista de puntos (algoritmo de Schneider) |
 
 `signature_pad` solo aporta los eventos de inicio y fin y la lista de trazos. No pinta nada.
@@ -18,6 +19,7 @@ El trazo que se ve al dibujar, el de la muestra del panel y el de los archivos e
 2. **Limpieza** (`refineStroke`, una sola vez, al soltar):
    - Reparte los puntos a la misma distancia sobre una curva Catmull-Rom centrípeta.
    - Suaviza con una regresión cuadrática local, que quita el temblor sin encoger los bucles. El control "Suavizado de curvas" decide cuánto; en 0 % no se suaviza.
+   - Quita los temblores (`steadyRadii`): alarga el tramo que promedia mientras el trazo se mueva menos de lo que mide un temblor. En rectas y curvas amplias llega lejos; en bucles y letras pequeñas se queda como estaba. El control "Corrección de temblores" decide qué tamaño de ondulación cuenta como temblor; en 0 % no se corrige ninguna.
    - Detecta las esquinas y suaviza cada tramo por separado para que sigan siendo esquinas.
    - Guarda en cada punto un peso (`weight`) de 0, fino, a 1, grueso. Depende de la velocidad o, con un lápiz que la informe, de la presión.
 3. **Contorno** (`buildStrokeShape`): desplaza los dos bordes según el peso, afina las puntas, redondea los giros más cerrados que la punta y ajusta curvas de Bézier a cada borde.
@@ -25,6 +27,14 @@ El trazo que se ve al dibujar, el de la muestra del panel y el de los archivos e
 El peso se guarda en el punto, así que mover, girar, escalar, copiar o deshacer no cambia la forma del trazo.
 
 Las distancias y velocidades de la limpieza se miden en píxeles de pantalla. El zoom no cambia cuánto se suaviza el gesto.
+
+Mientras se dibuja, solo se vuelve a limpiar el final del trazo (`refineLive`), para que un trazo largo no vaya más lento. Al soltar se limpia entero.
+
+## Resolución en pantalla
+
+Un píxel del lienzo es siempre un píxel de la pantalla, con cualquier zoom y escala de Windows. Si el navegador tuviera que estirar o encoger el lienzo, las curvas y diagonales se verían escalonadas. Por la misma razón, `.canvas-container` no lleva `will-change: transform`: con Windows al 125 o 150 % dejaba el lienzo entre dos píxeles y el trazo se veía borroso.
+
+Para que no cueste memoria, los lienzos cubren solo la parte visible de la hoja y su margen (`CANVAS_MARGIN`). `syncSheetView` los recoloca y `paintSheet` repinta los trazos en cada cambio de zoom, posición o tamaño. Lo que se pinte en el lienzo fuera de `paintSheet` se borra en el siguiente cambio.
 
 ## Estilos
 
@@ -39,6 +49,13 @@ El grosor mínimo y máximo de cada estilo está en `getThicknessRange` (`canvas
 | Pincel | 20–180 % | Muy afinadas |
 
 "Trazo uniforme" iguala el mínimo y el máximo y quita el afinado.
+
+## Imágenes importadas
+
+- **Mantener original**: la imagen es un elemento más de la lista de trazos, con sus cuatro esquinas como puntos (`sheet-image.ts`). `paintStroke` y `strokeToSvg` la reconocen por el campo `image`. En el SVG va dentro de un `<image>`.
+- **Convertir en vectores**: `traceImage` (`image-tracing.ts`) separa la tinta del papel, la reduce a su línea central y mide el grosor en cada punto. En los cruces sigue la dirección más recta. El resultado son trazos normales, de estilo Marcador. Las zonas rellenas pierden las esquinas.
+
+La conversión se ejecuta en un *worker* para no bloquear la ventana. Las fotos se vuelven a codificar en su formato al importarlas, para que la ubicación y otros metadatos no acaben en el SVG exportado.
 
 ## SVG
 

@@ -57,12 +57,7 @@
     box-shadow: var(--shadow-paper);
     cursor: crosshair;
     transform-origin: 0 0;
-    will-change: transform;
-
-    // Matches CANVAS_MARGIN in state.ts
-    &.clipped #signatureCanvas {
-        clip-path: inset(400px);
-    }
+    // No will-change here: it lets the canvases land between two screen pixels, which blurs them
 }
 
 .canvas-background,
