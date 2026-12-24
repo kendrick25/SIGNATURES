@@ -68,26 +68,44 @@ export function clipToSheet(context: CanvasRenderingContext2D) {
     context.clip();
 }
 
-/** Repaints the finished strokes. */
-export function paintSheet() {
-    if (!ctx || !signaturePad) return;
+/** The shape of a stroke, in sheet units. */
+function pathOf(stroke: Stroke): Path2D {
+    let path = paths.get(stroke);
+    if (!path) {
+        path = new Path2D();
+        traceShape(path, buildStrokeShape(stroke));
+        paths.set(stroke, path);
+    }
+    return path;
+}
+
+/** Whether a sheet point falls on the ink. Images have none. */
+export function isOnInk(stroke: Stroke, x: number, y: number): boolean {
+    if (!ctx || stroke.image) return false;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const isInside = ctx.isPointInPath(pathOf(stroke), x, y, 'nonzero');
+    ctx.restore();
+    return isInside;
+}
+
+/** Draws the edge of a shape with the context's current line. */
+export const strokeOutline = (context: CanvasRenderingContext2D, stroke: Stroke) => context.stroke(pathOf(stroke));
+
+/** Repaints the finished strokes, or `strokes` while they are being dragged. */
+export function paintSheet(strokes = signaturePad?.toData() as unknown as Stroke[] | undefined) {
+    if (!ctx || !strokes) return;
     clearLayer(ctx);
     ctx.save();
     useSheetUnits(ctx);
     clipToSheet(ctx);
-    (signaturePad.toData() as unknown as Stroke[]).forEach(stroke => {
+    strokes.forEach(stroke => {
         if (stroke.image) {
             paintStroke(ctx, stroke);
             return;
         }
-        let path = paths.get(stroke);
-        if (!path) {
-            path = new Path2D();
-            traceShape(path, buildStrokeShape(stroke));
-            paths.set(stroke, path);
-        }
         ctx.fillStyle = inkOf(stroke);
-        ctx.fill(path, 'nonzero');
+        ctx.fill(pathOf(stroke), 'nonzero');
     });
     ctx.restore();
 }

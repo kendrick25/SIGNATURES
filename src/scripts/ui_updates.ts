@@ -3,6 +3,9 @@ import {
 } from '@/scripts/state';
 import { i18n, renderColorPicker, createIcons } from '@/scripts/data';
 
+/** On smaller boxes, in screen pixels, the handles in the middle would cover the ones in the corners. */
+const MIN_SIDE_FOR_MIDDLE_HANDLE = 56;
+
 export function updateSelectedBounds(customData: any = null) {
     const el = document.getElementById('selectedBounds');
     if (!el) return;
@@ -17,27 +20,19 @@ export function updateSelectedBounds(customData: any = null) {
     if (b.minX === Infinity) { el.style.display = 'none'; return; }
 
     el.style.display = 'block';
-    el.style.left = (b.minX - 4) + 'px';
-    el.style.top = (b.minY - 4) + 'px';
-    el.style.width = (b.maxX - b.minX + 8) + 'px';
-    el.style.height = (b.maxY - b.minY + 8) + 'px';
+    // The points of a stroke are its centre line: the box goes around the ink
+    const data = customData || signaturePad.toData();
+    const reach = Math.max(0, ...State.selectedStrokeIndices.map(idx => (data[idx]?.maxWidth ?? 0) / 2));
+    const width = b.maxX - b.minX + reach * 2, height = b.maxY - b.minY + reach * 2;
+    el.style.left = (b.minX - reach) + 'px';
+    el.style.top = (b.minY - reach) + 'px';
+    el.style.width = width + 'px';
+    el.style.height = height + 'px';
 
     const zoom = State.workspaceScale;
-
-    // Bounding box only exists in transform mode
-    el.classList.remove('no-handles');
-    el.style.border = `${1 / zoom}px dashed var(--accent-text)`;
-    el.style.background = 'transparent';
-    el.style.opacity = '1';
-    el.style.pointerEvents = 'auto';
-
-    const handles = el.querySelectorAll('.resize-handle') as NodeListOf<HTMLElement>;
-    handles.forEach(h => {
-        const scaleVal = 1 / zoom;
-        h.style.transform = `translate(-50%, -50%) scale(${scaleVal})`;
-        h.style.pointerEvents = 'auto';
-        h.style.display = 'block';
-    });
+    el.style.setProperty('--view-zoom', String(zoom)); // Border and handles keep their size on screen
+    el.classList.toggle('is-narrow', width * zoom < MIN_SIDE_FOR_MIDDLE_HANDLE);
+    el.classList.toggle('is-short', height * zoom < MIN_SIDE_FOR_MIDDLE_HANDLE);
 }
 
 export function getSelectedDataBounds(customData: any = null) {
@@ -61,7 +56,6 @@ export function syncControlsWithSelection() {
     const first = State.selectedStrokeIndices.map(idx => data[idx]).find(stroke => stroke && !(stroke as any).image);
     if (!first || typeof first.maxWidth === 'undefined' || typeof first.minWidth === 'undefined') return;
 
-    const currentThicknessVal = (first.maxWidth + first.minWidth) / 2;
     const strokeColor = first.penColor || (first as any).color || '#ffffff';
     let base = '#ffffff', alpha = 1.0;
 
@@ -75,13 +69,7 @@ export function syncControlsWithSelection() {
 
     setLastColor(base);
     setAlpha(alpha);
-    setThickness(currentThicknessVal);
     signaturePad.penColor = strokeColor; // The next stroke uses the colour shown in the panel
-
-    const isUniform = first.minWidth === first.maxWidth;
-    setUniform(isUniform);
-    const uniformToggle = document.getElementById('uniformToggle') as HTMLInputElement | null;
-    if (uniformToggle) uniformToggle.checked = isUniform;
 
     // Update UI
     const alphaSlider = document.getElementById('alphaSlider') as HTMLInputElement;
@@ -95,6 +83,15 @@ export function syncControlsWithSelection() {
     createIcons();
 
     const s = first as any;
+    if (s.outline) return; // Filled shapes have no thickness or style
+
+    const currentThicknessVal = (first.maxWidth + first.minWidth) / 2;
+    setThickness(currentThicknessVal);
+    const isUniform = first.minWidth === first.maxWidth;
+    setUniform(isUniform);
+    const uniformToggle = document.getElementById('uniformToggle') as HTMLInputElement | null;
+    if (uniformToggle) uniformToggle.checked = isUniform;
+
     let detectedType = s.strokeType || 'natural';
 
     // If no explicit type stored, fallback to detection by variety

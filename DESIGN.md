@@ -71,6 +71,7 @@ Primero borde de 1 px, luego cambio de superficie y por último sombra. Solo la 
 - **Grupos segmentados**: opciones excluyentes. La activa lleva relleno de acento.
 - **Ventanas** (`src/scripts/dialog.ts`): se abren con `openDialog` y se cierran con `closeDialog`, que gestionan Esc, el foco atrapado y su devolución.
 - **Ventanas con vista previa** (`src/layout/modal/preview-modal.ts`): exportar e importar comparten `previewModal`, con la vista previa a un lado y los ajustes al otro.
+- **Recuadro de selección**: línea continua de 1 px y ocho tiradores de 10 px, del mismo tamaño en pantalla con cualquier zoom. Las esquinas mantienen la proporción (con `Mayús`, libre) y los lados estiran. El dibujo acompaña al puntero durante todo el gesto.
 - **Avisos**: `showToast(mensaje, tono)` con `success`, `info`, `warning` o `error`; nunca un color.
 
 ## 8. Do's and Don'ts
