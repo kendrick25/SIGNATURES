@@ -85,10 +85,11 @@ export let showGrid = true;
 export let exportTarget: { format: string, action: 'download' | 'copy' | 'base64', isBase64?: boolean } | null = null;
 export let exportScale = 1;
 export let exportMargin = 0;
-export let exportPreset = 'DEFAULT';
+export let exportPreset = 'FHD'; // The sheet's own size looks blurred in a document
 
 export let isUniform = false;
 export let smoothing = 0.6; // Higher = smoother curves
+export let steadiness = 0.6; // Higher = wider tremors are removed
 
 export let favoriteColors: string[] = readFavorites();
 
@@ -134,6 +135,7 @@ export const State = {
     get exportPreset() { return exportPreset; },
     get isUniform() { return isUniform; },
     get smoothing() { return smoothing; },
+    get steadiness() { return steadiness; },
     get showGrid() { return showGrid; },
     get workspaceActive() { return workspaceActive; },
     get currentCanvasBorderStyle() { return currentCanvasBorderStyle; },
@@ -204,6 +206,7 @@ export const setWorkspaceActive = (val: boolean) => {
 
 export const setUniform = (val: boolean) => { isUniform = val; };
 export const setSmoothing = (val: number) => { smoothing = val; };
+export const setSteadiness = (val: number) => { steadiness = val; };
 
 export const setFavoriteColors = (val: string[]) => {
     favoriteColors = val;

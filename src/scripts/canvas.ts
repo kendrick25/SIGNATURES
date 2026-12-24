@@ -1,7 +1,7 @@
 import {
     State, signaturePad, history, redoStack, setSelectedIndices, setRedoStack, setThickness, setLastColor,
     sctx, selectionCanvas, setStrokeType, setClipboardStrokes, canvas, container, colorLayer,
-    setUniform, setSmoothing,
+    setUniform, setSmoothing, setSteadiness,
     exportClipOutOfBounds,
     currentCanvasBorderStyle, currentCanvasBorderColor, borderOpacity
 } from '@/scripts/state';
@@ -212,6 +212,12 @@ export function updateSmoothing(val: number) {
     const smoothingValEl = document.getElementById('smoothingVal');
     if (smoothingValEl) smoothingValEl.textContent = `${Math.round(val * 100)}%`;
     updateStrokeStyles();
+}
+
+export function updateSteadiness(val: number) {
+    setSteadiness(val);
+    const steadinessValEl = document.getElementById('steadinessVal');
+    if (steadinessValEl) steadinessValEl.textContent = `${Math.round(val * 100)}%`;
 }
 
 export function applyStrokeType(type: string) {

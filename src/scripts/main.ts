@@ -16,7 +16,7 @@ import {
     applyColor, syncDefaultInk, markInkChosen, drawSelectionHighlights, updateStrokeStyles,
     updateStrokePreview, copySelection, pasteSelection, insertStrokes, deleteSelection,
     rotateSelection90, flipSelection, scaleSelection, showToast, updateHintVisibility, safeFromData,
-    updateUniform, updateSmoothing
+    updateUniform, updateSmoothing, updateSteadiness
 } from '@/scripts/canvas';
 import { initImportDialog, triggerImport } from '@/scripts/import';
 import { isInsideImage } from '@/scripts/sheet-image';
@@ -527,6 +527,10 @@ function attachControlListeners() {
 
     document.getElementById('uniformToggle')?.addEventListener('change', (e: any) => {
         updateUniform(e.target.checked);
+    });
+
+    document.getElementById('steadinessSlider')?.addEventListener('input', (e: any) => {
+        updateSteadiness(parseFloat(e.target.value));
     });
 
     document.getElementById('smoothingSlider')?.addEventListener('input', (e: any) => {

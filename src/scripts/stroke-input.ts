@@ -2,10 +2,13 @@
 import type SignaturePad from 'signature_pad';
 import { State, sctx } from '@/scripts/state';
 import { clipToSheet, useSheetUnits } from '@/scripts/sheet-view';
-import { buildStrokeShape, fillShape, inkOf, refineStroke, type Contour, type Stroke } from '@/scripts/stroke-engine';
+import { buildStrokeShape, fillShape, inkOf, refineStroke, type Contour, type Stroke, type StrokePoint } from '@/scripts/stroke-engine';
 
 /** Screen pixels between stored samples. */
 const MIN_SAMPLE_DISTANCE = 0.5;
+
+/** Refined points that are smoothed again on every frame while drawing. Older ones no longer change. */
+const LIVE_TAIL = 240;
 
 interface LiveStroke extends Stroke {
     hasPressure?: boolean;
@@ -22,6 +25,8 @@ interface DirtyArea { x: number; y: number; width: number; height: number }
 
 let frame = 0;
 let dirtyArea: DirtyArea | null = null;
+/** Start of the stroke being drawn, already refined. The tail begins earlier, so that both overlap. */
+let settled: { stroke?: LiveStroke; points: StrokePoint[]; tailStart: number } = { points: [], tailStart: 0 };
 
 export function installStrokeInput(pad: SignaturePad) {
     const internals = pad as any;
@@ -53,7 +58,7 @@ export function installStrokeInput(pad: SignaturePad) {
         frame = 0;
         dirtyArea = null;
         const stroke: LiveStroke | undefined = internals._data[internals._data.length - 1];
-        if (stroke) stroke.points = refine(stroke);
+        if (stroke) stroke.points = refine(stroke, stroke.points);
     });
 }
 
@@ -64,18 +69,39 @@ function expandSample({ event, x, y, pressure }: SignatureEvent) {
     return merged.map(e => ({ x: e.clientX, y: e.clientY, pressure: e.pressure, time: e.timeStamp }));
 }
 
-const refine = (stroke: LiveStroke) => refineStroke(stroke.points, {
+const refine = (stroke: LiveStroke, points: StrokePoint[]) => refineStroke(points, {
     strokeType: State.currentStrokeType,
     smoothing: State.smoothing,
+    steadiness: State.steadiness,
     zoom: State.workspaceScale,
     hasPressure: stroke.hasPressure ?? false
 });
+
+/** Same result as refining the whole stroke, at a cost that does not grow with its length. */
+function refineLive(stroke: LiveStroke): StrokePoint[] {
+    if (settled.stroke !== stroke) settled = { stroke, points: [], tailStart: 0 };
+    const { points, tailStart } = settled;
+    const joinTime = points.length > 0 ? points[points.length - 1].time : -Infinity;
+    const tail = refine(stroke, stroke.points.slice(tailStart));
+    const fresh = tail.filter(p => p.time > joinTime);
+
+    if (tail.length > LIVE_TAIL) {
+        const overlapTime = tail[Math.floor(LIVE_TAIL / 3)].time;
+        const settledTime = tail[Math.floor(LIVE_TAIL * 2 / 3)].time;
+        settled = {
+            stroke,
+            points: points.concat(fresh.filter(p => p.time <= settledTime)),
+            tailStart: Math.max(tailStart, stroke.points.findIndex(p => p.time >= overlapTime))
+        };
+    }
+    return points.concat(fresh);
+}
 
 /** Draws on the selection layer, so the finished strokes below are not repainted every frame. */
 function drawLiveStroke(stroke: LiveStroke) {
     if (!sctx) return;
     const shape = buildStrokeShape(
-        { ...stroke, strokeType: State.currentStrokeType, points: refine(stroke) },
+        { ...stroke, strokeType: State.currentStrokeType, points: refineLive(stroke) },
         { fitted: false }
     );
 
