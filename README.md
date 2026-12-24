@@ -25,6 +25,10 @@ Aplicación web moderna y profesional para crear, editar y exportar firmas digit
 *   **Navegación Intuitiva**: Zoom infinito y Paneo (`Clic Central` o herramienta Mano) para trabajar en detalles.
 *   **Internacionalización (i18n)**: Cambio instantáneo entre Español e Inglés.
 
+### Importación de Imágenes
+*   **Mantener Original**: Coloca la imagen en la hoja; se mueve, gira, escala y exporta como un trazo más.
+*   **Convertir en Vectores**: Transforma las líneas de una firma o un dibujo en trazos editables ([detalle](ADVANCED_RENDERING.md)).
+
 ### Exportación Profesional
 *   **PNG Transparente**: Ideal para insertar en documentos.
 *   **SVG Vectorial**: Formato escalable sin pérdida de calidad.
@@ -51,7 +55,8 @@ El código estça organizado modularmente para facilitar su mantenimiento:
 │   ├── scripts/        # Lógica de la aplicación (TypeScript)
 │   │   ├── main.ts     # Inicialización, eventos globales y delegación
 │   │   ├── canvas.ts   # Lógica de dibujo, historial, portapapeles y exportación
-│   │   ├── stroke-input.ts, stroke-engine.ts, curve-fitting.ts # Captura, forma y curvas del trazo
+│   │   ├── stroke-input.ts, stroke-engine.ts, curve-fitting.ts, sheet-view.ts # Captura, forma, curvas y pintado del trazo
+│   │   ├── import.ts, sheet-image.ts, image-tracing.ts # Ventana de importar, imágenes en la hoja y conversión en trazos
 │   │   ├── state.ts    # Store global (Estado de la app)
 │   │   ├── data.ts     # Configuración de UI, textos i18n y renderizado estático
 │   │   ├── ui_updates.ts # Sincronización reactiva entre Estado y UI

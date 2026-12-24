@@ -57,7 +57,8 @@ export function getSelectedDataBounds(customData: any = null) {
 export function syncControlsWithSelection() {
     if (State.selectedStrokeIndices.length === 0) return;
     const data = signaturePad.toData();
-    const first = data[State.selectedStrokeIndices[0]];
+    // Images have neither colour nor thickness to show
+    const first = State.selectedStrokeIndices.map(idx => data[idx]).find(stroke => stroke && !(stroke as any).image);
     if (!first || typeof first.maxWidth === 'undefined' || typeof first.minWidth === 'undefined') return;
 
     const currentThicknessVal = (first.maxWidth + first.minWidth) / 2;

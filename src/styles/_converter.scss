@@ -111,6 +111,11 @@
         border-color: var(--fg-muted);
     }
 
+    &.is-error .upload-icon,
+    &.is-error .upload-title {
+        color: var(--bad);
+    }
+
     &.drag-over .upload-box {
         border-color: var(--accent-text);
         background: var(--accent-soft);

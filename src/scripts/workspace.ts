@@ -1,5 +1,6 @@
-import { container, workspace, workspacePan, workspaceScale, ratio, signaturePad, canvas, sctx, ctx, selectionCanvas, selectedStrokeIndices, CANVAS_MARGIN, setWorkspaceScale } from '@/scripts/state';
+import { container, workspace, workspacePan, workspaceScale, signaturePad, canvas, sctx, ctx, selectedStrokeIndices, setWorkspaceScale } from '@/scripts/state';
 import { drawSelectionHighlights, updateHintVisibility, safeFromData, saveState } from '@/scripts/canvas';
+import { clearLayer, paintSheet, syncSheetView } from '@/scripts/sheet-view';
 import { updateSelectedBounds } from '@/scripts/ui_updates';
 import { syncCanvasPresets } from '@/scripts/data';
 
@@ -30,6 +31,7 @@ export function updateWorkspaceTransform() {
 
     // Update global reference
     (window as any).workspaceScale = s;
+    refreshView();
 }
 
 export function syncSizeValues() {
@@ -58,13 +60,7 @@ function patchClear() {
     signaturePad.clear = () => {
         originalClear();
         // SignaturePad clears through the current transform, which leaves the margin out
-        [ctx, sctx].forEach(context => {
-            if (!context) return;
-            context.save();
-            context.setTransform(1, 0, 0, 1, 0, 0);
-            context.clearRect(0, 0, context.canvas.width, context.canvas.height);
-            context.restore();
-        });
+        [ctx, sctx].forEach(clearLayer);
     };
 }
 
@@ -73,65 +69,15 @@ export function resizeCanvas() {
     patchClear();
     if (container.clientWidth === 0) return; // Hidden behind the converter page
 
-    // Store data to restore after resize
-    const data = signaturePad.toData();
+    refreshView();
+    updateHintVisibility();
+}
 
-    // Unified High-Quality Ratio (Super-Sampling)
-    const effectiveScale = ratio;
-
-    const baseWidth = container.clientWidth;
-    const baseHeight = container.clientHeight;
-
-    // We make the canvas HUGE to allow drawing/seeing strokes outside the visible container.
-    const margin = CANVAS_MARGIN;
-    const canvasW = baseWidth + margin * 2;
-    const canvasH = baseHeight + margin * 2;
-
-    // Use Math.round to ensure exact physical pixel mapping
-    const newWidth = Math.round(canvasW * effectiveScale);
-    const newHeight = Math.round(canvasH * effectiveScale);
-
-    if (canvas.width !== newWidth || canvas.height !== newHeight) {
-        canvas.width = newWidth;
-        canvas.height = newHeight;
-
-        // CSS sizing and translation to keep the "logical" (0,0) at the container's top-left
-        canvas.style.width = canvasW + 'px';
-        canvas.style.height = canvasH + 'px';
-        canvas.style.marginLeft = `-${margin}px`;
-        canvas.style.marginTop = `-${margin}px`;
-        canvas.style.transform = 'translateZ(0)'; // Force GPU layer
-
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.scale(effectiveScale, effectiveScale);
-        ctx.translate(margin, margin); // Offset everything so "logical 0,0" is the page start
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        if (selectionCanvas && sctx) {
-            selectionCanvas.width = newWidth;
-            selectionCanvas.height = newHeight;
-            selectionCanvas.style.width = canvasW + 'px';
-            selectionCanvas.style.height = canvasH + 'px';
-            selectionCanvas.style.marginLeft = `-${margin}px`;
-            selectionCanvas.style.marginTop = `-${margin}px`;
-            selectionCanvas.style.transform = 'translateZ(0)';
-
-            sctx.setTransform(1, 0, 0, 1, 0, 0);
-            sctx.scale(effectiveScale, effectiveScale);
-            sctx.translate(margin, margin);
-            sctx.imageSmoothingEnabled = true;
-            sctx.imageSmoothingQuality = 'high';
-        }
-
-        signaturePad.clear();
-        if (data.length > 0) {
-            safeFromData(data);
-        }
-        updateHintVisibility();
-        drawSelectionHighlights();
-    }
+/** Repaints the sheet for the current zoom, position and window size. */
+function refreshView() {
+    syncSheetView();
+    paintSheet();
+    drawSelectionHighlights();
 }
 
 const MAX_AUTO_ADJUST_SCALE = 10;
